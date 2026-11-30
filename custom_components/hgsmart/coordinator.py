@@ -1,11 +1,13 @@
 """Data update coordinator for HGSmart Pet Feeder."""
 import asyncio
 from collections.abc import Callable
+from dataclasses import dataclass, field
 import logging
 from datetime import timedelta
 import time
 from typing import TYPE_CHECKING, Any
 
+from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
@@ -362,3 +364,19 @@ class HGSmartDataUpdateCoordinator(DataUpdateCoordinator):
             raise
         except Exception as err:
             raise UpdateFailed(f"Error communicating with API: {err}") from err
+
+
+@dataclass
+class HGSmartRuntimeData:
+    """Objects shared by a config entry's platforms and services."""
+
+    api: HGSmartApiClient
+    coordinator: HGSmartDataUpdateCoordinator
+    # Options the entry was set up with, to tell option changes from token saves
+    options: dict[str, Any]
+    # Portions the feed button dispenses, set by the number entity, per device
+    manual_feed_portions: dict[str, int] = field(default_factory=dict)
+    voice_upload_locks: dict[str, asyncio.Lock] = field(default_factory=dict)
+
+
+type HGSmartConfigEntry = ConfigEntry[HGSmartRuntimeData]

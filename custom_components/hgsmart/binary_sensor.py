@@ -6,13 +6,11 @@ from homeassistant.components.binary_sensor import (
     BinarySensorDeviceClass,
     BinarySensorEntity,
 )
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DOMAIN
-from .coordinator import HGSmartDataUpdateCoordinator
+from .coordinator import HGSmartConfigEntry, HGSmartDataUpdateCoordinator
 from .helpers import get_device_info, parse_batinfo
 
 _LOGGER = logging.getLogger(__name__)
@@ -20,11 +18,11 @@ _LOGGER = logging.getLogger(__name__)
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: ConfigEntry,
+    entry: HGSmartConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up HGSmart binary sensors."""
-    coordinator: HGSmartDataUpdateCoordinator = hass.data[DOMAIN][entry.entry_id]["coordinator"]
+    coordinator = entry.runtime_data.coordinator
 
     entities = []
     for device_id, device_data in coordinator.data.items():

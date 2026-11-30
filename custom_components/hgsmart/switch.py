@@ -4,15 +4,14 @@ import logging
 from typing import Any
 
 from homeassistant.components.switch import SwitchEntity
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .api import HGSmartApiClient
-from .const import ATTR_CHILD, DOMAIN
-from .coordinator import HGSmartDataUpdateCoordinator
+from .const import ATTR_CHILD
+from .coordinator import HGSmartConfigEntry, HGSmartDataUpdateCoordinator
 from .helpers import (
     has_weekday_mask,
     mask_to_local_days,
@@ -29,14 +28,12 @@ CHILD_LOCK_REFRESH_DELAY_SEC = 8
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: ConfigEntry,
+    entry: HGSmartConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up HGSmart switch entities."""
-    coordinator: HGSmartDataUpdateCoordinator = hass.data[DOMAIN][entry.entry_id][
-        "coordinator"
-    ]
-    api: HGSmartApiClient = hass.data[DOMAIN][entry.entry_id]["api"]
+    coordinator = entry.runtime_data.coordinator
+    api = entry.runtime_data.api
 
     entities = []
     for device_id, device_data in coordinator.data.items():

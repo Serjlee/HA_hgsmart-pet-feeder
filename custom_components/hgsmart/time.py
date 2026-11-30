@@ -4,15 +4,13 @@ from datetime import datetime, time as dt_time, timezone
 from typing import Any
 
 from homeassistant.components.time import TimeEntity
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
 from .api import HGSmartApiClient
-from .const import DOMAIN
-from .coordinator import HGSmartDataUpdateCoordinator
+from .coordinator import HGSmartConfigEntry, HGSmartDataUpdateCoordinator
 from .helpers import get_device_info, shift_weekday_mask, utc_day_offset
 
 _LOGGER = logging.getLogger(__name__)
@@ -20,14 +18,12 @@ _LOGGER = logging.getLogger(__name__)
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: ConfigEntry,
+    entry: HGSmartConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up HGSmart time entities."""
-    coordinator: HGSmartDataUpdateCoordinator = hass.data[DOMAIN][entry.entry_id][
-        "coordinator"
-    ]
-    api: HGSmartApiClient = hass.data[DOMAIN][entry.entry_id]["api"]
+    coordinator = entry.runtime_data.coordinator
+    api = entry.runtime_data.api
 
     entities = []
     for device_id, device_data in coordinator.data.items():

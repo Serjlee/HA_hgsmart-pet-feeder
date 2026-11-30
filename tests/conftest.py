@@ -4,7 +4,6 @@ from typing import Any
 
 import pytest
 
-from custom_components.hgsmart.const import DOMAIN
 
 from .common import FakeCloud, add_entry
 
@@ -26,6 +25,6 @@ def setup_integration(hass, cloud):
         entry = add_entry(hass, options=options)
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
-        return hass.data[DOMAIN][entry.entry_id]["coordinator"]
+        return entry.runtime_data.coordinator
 
     return _setup

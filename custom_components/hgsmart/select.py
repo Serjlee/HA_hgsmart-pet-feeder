@@ -2,7 +2,6 @@
 from typing import Any
 
 from homeassistant.components.select import SelectEntity
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -11,11 +10,10 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .api import HGSmartApiClient
 from .const import (
     ATTR_CHOOSEVOICE,
-    DOMAIN,
     MEAL_CALL_OPTION_CUSTOM,
     MEAL_CALL_OPTION_DEFAULT,
 )
-from .coordinator import HGSmartDataUpdateCoordinator
+from .coordinator import HGSmartConfigEntry, HGSmartDataUpdateCoordinator
 from .helpers import get_device_info
 
 def _read_choosevoice_raw(device_data: dict[str, Any]) -> str | None:
@@ -69,14 +67,12 @@ def _restore_choosevoice_keys(
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: ConfigEntry,
+    entry: HGSmartConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up HGSmart select entities."""
-    coordinator: HGSmartDataUpdateCoordinator = hass.data[DOMAIN][entry.entry_id][
-        "coordinator"
-    ]
-    api: HGSmartApiClient = hass.data[DOMAIN][entry.entry_id]["api"]
+    coordinator = entry.runtime_data.coordinator
+    api = entry.runtime_data.api
 
     entities = []
     for device_id, device_data in coordinator.data.items():

@@ -3,7 +3,6 @@ import logging
 from typing import Any
 
 from homeassistant.components.number import NumberEntity, NumberMode
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import PERCENTAGE
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
@@ -12,8 +11,8 @@ from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .api import HGSmartApiClient
-from .const import DOMAIN, MAX_PORTIONS, MIN_PORTIONS
-from .coordinator import HGSmartDataUpdateCoordinator
+from .const import MAX_PORTIONS, MIN_PORTIONS
+from .coordinator import HGSmartConfigEntry, HGSmartDataUpdateCoordinator
 from .helpers import get_device_info, get_max_schedule_portions, is_sf_model
 
 _LOGGER = logging.getLogger(__name__)
@@ -21,15 +20,12 @@ _LOGGER = logging.getLogger(__name__)
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: ConfigEntry,
+    entry: HGSmartConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up HGSmart number entities."""
-    coordinator: HGSmartDataUpdateCoordinator = hass.data[DOMAIN][entry.entry_id]["coordinator"]
-    api = hass.data[DOMAIN][entry.entry_id]["api"]
-
-    if "manual_feed_portions" not in hass.data[DOMAIN][entry.entry_id]:
-        hass.data[DOMAIN][entry.entry_id]["manual_feed_portions"] = {}
+    coordinator = entry.runtime_data.coordinator
+    api = entry.runtime_data.api
 
     entities = []
     for device_id, device_data in coordinator.data.items():
@@ -37,7 +33,10 @@ async def async_setup_entry(
 
         # Add manual feed portions entity
         entities.append(
-            HGSmartManualFeedPortions(hass, entry.entry_id, coordinator, device_id, device_info)
+            HGSmartManualFeedPortions(
+                coordinator, device_id, device_info,
+                entry.runtime_data.manual_feed_portions,
+            )
         )
 
         # Add food remaining percentage entity (not on SF feeders, see sensor.py)
@@ -60,16 +59,14 @@ class HGSmartManualFeedPortions(CoordinatorEntity, RestoreEntity, NumberEntity):
 
     def __init__(
         self,
-        hass: HomeAssistant,
-        entry_id: str,
         coordinator: HGSmartDataUpdateCoordinator,
         device_id: str,
         device_info: dict[str, Any],
+        manual_feed_portions: dict[str, int],
     ) -> None:
         """Initialize the number entity."""
         super().__init__(coordinator)
-        self.hass = hass
-        self.entry_id = entry_id
+        self._manual_feed_portions = manual_feed_portions
         self.device_id = device_id
         self._attr_unique_id = f"{device_id}_manual_feed_portions"
         self._attr_name = f"{device_info['name']} Manual Feed Portions"
@@ -92,7 +89,7 @@ class HGSmartManualFeedPortions(CoordinatorEntity, RestoreEntity, NumberEntity):
                 except (ValueError, TypeError):
                     self._native_value = 1
 
-        self.hass.data[DOMAIN][self.entry_id]["manual_feed_portions"][self.device_id] = self._native_value
+        self._manual_feed_portions[self.device_id] = self._native_value
 
     @property
     def native_value(self) -> int:
@@ -102,7 +99,7 @@ class HGSmartManualFeedPortions(CoordinatorEntity, RestoreEntity, NumberEntity):
     async def async_set_native_value(self, value: float) -> None:
         """Set the portions value."""
         self._native_value = int(value)
-        self.hass.data[DOMAIN][self.entry_id]["manual_feed_portions"][self.device_id] = self._native_value
+        self._manual_feed_portions[self.device_id] = self._native_value
         self.async_write_ha_state()
 
     @property

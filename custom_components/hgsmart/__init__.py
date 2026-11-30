@@ -40,7 +40,11 @@ from .const import (
     MAX_SCHEDULE_SLOTS,
     WEEKDAYS,
 )
-from .coordinator import HGSmartDataUpdateCoordinator
+from .coordinator import (
+    HGSmartConfigEntry,
+    HGSmartDataUpdateCoordinator,
+    HGSmartRuntimeData,
+)
 from .helpers import api_locale_from_hass, api_timezone_from_hass
 from .schedule_offsets import (
     OFFSET_CHECK_INTERVAL,
@@ -67,7 +71,7 @@ AudioTarget = tuple[
     str,
     HGSmartApiClient,
     HGSmartDataUpdateCoordinator,
-    dict[str, Any],
+    HGSmartRuntimeData,
     str,
 ]
 
@@ -110,7 +114,9 @@ def _service_device_ids(call: ServiceCall) -> list[str]:
 
 def _find_device_client(
     hass: HomeAssistant, ha_device_id: str
-) -> tuple[str, HGSmartApiClient, HGSmartDataUpdateCoordinator, dict[str, Any]] | None:
+) -> tuple[
+    str, HGSmartApiClient, HGSmartDataUpdateCoordinator, HGSmartRuntimeData
+] | None:
     """Map a Home Assistant device ID to HGSmart runtime objects."""
     device = dr.async_get(hass).async_get(ha_device_id)
     if not device:
@@ -121,16 +127,15 @@ def _find_device_client(
     )
     if not cloud_device_id:
         return None
-    for entry_data in hass.data.get(DOMAIN, {}).values():
-        if not isinstance(entry_data, dict) or "coordinator" not in entry_data:
-            continue
-        coordinator = entry_data["coordinator"]
-        if cloud_device_id in coordinator.data:
+    entry: HGSmartConfigEntry
+    for entry in hass.config_entries.async_loaded_entries(DOMAIN):
+        runtime_data = entry.runtime_data
+        if cloud_device_id in runtime_data.coordinator.data:
             return (
                 cloud_device_id,
-                entry_data["api"],
-                coordinator,
-                entry_data,
+                runtime_data.api,
+                runtime_data.coordinator,
+                runtime_data,
             )
     return None
 
@@ -151,7 +156,7 @@ def _resolve_audio_devices(
             raise HomeAssistantError(
                 f"Device {ha_device_id} is not an available HGSmart feeder"
             )
-        cloud_device_id, api_client, device_coordinator, entry_data = runtime
+        cloud_device_id, api_client, device_coordinator, runtime_data = runtime
         device_data = device_coordinator.data[cloud_device_id]
         model = device_data["device_info"].get("type")
         if model not in CUSTOM_SOUND_MODELS:
@@ -177,7 +182,7 @@ def _resolve_audio_devices(
                 cloud_device_id,
                 api_client,
                 device_coordinator,
-                entry_data,
+                runtime_data,
                 endpoint,
             )
         )
@@ -223,7 +228,7 @@ async def _async_prepare_sound(
     return await hass.async_add_executor_job(output_path.read_bytes)
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+async def async_setup_entry(hass: HomeAssistant, entry: HGSmartConfigEntry) -> bool:
     """Set up HGSmart Pet Feeder from a config entry."""
     compensate_offset = entry.options.get(CONF_COMPENSATE_TIMEZONE_OFFSET, False)
     if not compensate_offset:
@@ -273,12 +278,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         await offsets.async_load()
         coordinator.schedule_offsets = offsets
 
-    hass.data.setdefault(DOMAIN, {})
-    hass.data[DOMAIN][entry.entry_id] = {
-        "coordinator": coordinator,
-        "api": api,
-        "options": dict(entry.options),
-    }
+    entry.runtime_data = HGSmartRuntimeData(
+        api=api, coordinator=coordinator, options=dict(entry.options)
+    )
 
     dev_reg = dr.async_get(hass)
     for device_id, device_data in coordinator.data.items():
@@ -381,11 +383,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
             coordinator = next(
                 (
-                    entry_data["coordinator"]
-                    for entry_data in hass.data[DOMAIN].values()
-                    if isinstance(entry_data, dict)
-                    and "coordinator" in entry_data
-                    and our_device_id in (entry_data["coordinator"].data or {})
+                    entry.runtime_data.coordinator
+                    for entry in hass.config_entries.async_loaded_entries(DOMAIN)
+                    if our_device_id in entry.runtime_data.coordinator.data
                 ),
                 None,
             )
@@ -408,11 +408,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 cloud_device_id,
                 api_client,
                 device_coordinator,
-                entry_data,
+                runtime_data,
                 endpoint,
             ) in resolved_devices:
-                locks = entry_data.setdefault("voice_upload_locks", {})
-                lock = locks.setdefault(cloud_device_id, asyncio.Lock())
+                lock = runtime_data.voice_upload_locks.setdefault(
+                    cloud_device_id, asyncio.Lock()
+                )
                 async with lock:
                     voice_url = await api_client.upload_voice_file(audio)
                     if not voice_url:
@@ -534,25 +535,24 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     return True
 
 
-async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+async def async_unload_entry(hass: HomeAssistant, entry: HGSmartConfigEntry) -> bool:
     """Unload a config entry."""
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 
     if unload_ok:
-        entry_data = hass.data[DOMAIN].pop(entry.entry_id)
-        if entry_data["coordinator"].schedule_offsets is not None:
-            await entry_data["coordinator"].schedule_offsets.async_stop()
+        offsets = entry.runtime_data.coordinator.schedule_offsets
+        if offsets is not None:
+            await offsets.async_stop()
 
     return unload_ok
 
 
-async def async_reload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+async def async_reload_entry(hass: HomeAssistant, entry: HGSmartConfigEntry) -> None:
     """Reload config entry when options change."""
-    entry_data = hass.data.get(DOMAIN, {}).get(entry.entry_id)
+    runtime_data = entry.runtime_data
     if (
-        entry_data
-        and entry.options == entry_data["options"]
-        and entry.data.get(CONF_REFRESH_TOKEN) == entry_data["api"].refresh_token
+        entry.options == runtime_data.options
+        and entry.data.get(CONF_REFRESH_TOKEN) == runtime_data.api.refresh_token
     ):
         # Only the running client's own rotated token was saved; no reload needed
         return

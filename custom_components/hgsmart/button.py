@@ -3,15 +3,13 @@ import logging
 from typing import Any
 
 from homeassistant.components.button import ButtonEntity
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .api import HGSmartApiClient
-from .const import DOMAIN
-from .coordinator import HGSmartDataUpdateCoordinator
+from .coordinator import HGSmartConfigEntry, HGSmartDataUpdateCoordinator
 from .helpers import get_device_info
 
 _LOGGER = logging.getLogger(__name__)
@@ -19,17 +17,20 @@ _LOGGER = logging.getLogger(__name__)
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: ConfigEntry,
+    entry: HGSmartConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up HGSmart buttons."""
-    coordinator: HGSmartDataUpdateCoordinator = hass.data[DOMAIN][entry.entry_id]["coordinator"]
-    api: HGSmartApiClient = hass.data[DOMAIN][entry.entry_id]["api"]
+    coordinator = entry.runtime_data.coordinator
+    api = entry.runtime_data.api
 
     entities = []
     for device_id, device_data in coordinator.data.items():
         device_info = device_data["device_info"]
-        entities.append(HGSmartFeedButton(hass, entry.entry_id, coordinator, api, device_id, device_info))
+        entities.append(HGSmartFeedButton(
+                coordinator, api, device_id, device_info,
+                entry.runtime_data.manual_feed_portions,
+            ))
         entities.append(HGSmartResetDesiccantButton(coordinator, api, device_id, device_info))
 
     async_add_entities(entities)
@@ -40,17 +41,15 @@ class HGSmartFeedButton(CoordinatorEntity, ButtonEntity):
 
     def __init__(
         self,
-        hass: HomeAssistant,
-        entry_id: str,
         coordinator: HGSmartDataUpdateCoordinator,
         api: HGSmartApiClient,
         device_id: str,
         device_info: dict[str, Any],
+        manual_feed_portions: dict[str, int],
     ) -> None:
         """Initialize the button."""
         super().__init__(coordinator)
-        self.hass = hass
-        self.entry_id = entry_id
+        self._manual_feed_portions = manual_feed_portions
         self.api = api
         self.device_id = device_id
         self._attr_unique_id = f"{device_id}_feed"
@@ -61,7 +60,7 @@ class HGSmartFeedButton(CoordinatorEntity, ButtonEntity):
     async def async_press(self) -> None:
         """Handle the button press."""
         # Get portions from the manual feed portions entity
-        portions = self.hass.data[DOMAIN][self.entry_id].get("manual_feed_portions", {}).get(self.device_id, 1)
+        portions = self._manual_feed_portions.get(self.device_id, 1)
         _LOGGER.info("Feed button pressed for device %s (%d portions)", self.device_id, portions)
         success = await self.api.send_feed_command(self.device_id, portions)
 

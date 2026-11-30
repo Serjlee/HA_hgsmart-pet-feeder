@@ -605,7 +605,7 @@ async def test_manual_time_via_ha_service_uses_current_offset(hass, cloud, clock
     )
     cloud.api.set_schedule.assert_awaited_once_with(FEEDER, 0, 19, 30, 2, True, suffix="")
     assert (await storage.async_load())[FEEDER]["0"] == {"offset": 60}
-    await hass.data[DOMAIN][entry.entry_id]["coordinator"].schedule_offsets.async_check()
+    await entry.runtime_data.coordinator.schedule_offsets.async_check()
     assert cloud.api.set_schedule.await_count == 1
 
 
