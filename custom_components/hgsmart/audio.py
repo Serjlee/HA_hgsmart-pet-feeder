@@ -6,26 +6,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
-# The app UI limits recordings to ten seconds. Add a short silence outside that
-# useful-audio limit to avoid the speaker's fade-in and fade-out affecting it.
-AUDIO_MAX_DURATION = 10
-AUDIO_SILENCE_PADDING_DURATION = 0.25
-AUDIO_SILENCE_PADDING_MILLISECONDS = 250
-AUDIO_MAX_OUTPUT_DURATION = (
-    AUDIO_MAX_DURATION + (2 * AUDIO_SILENCE_PADDING_DURATION)
-)
-AUDIO_SAMPLE_RATE = 22_050
 AUDIO_VOLUME_DEFAULT = 100.0
-AUDIO_VOLUME_MIN = 0.0
-AUDIO_VOLUME_MAX = 200.0
-AUDIO_CHUNK_SIZE = 4_096
-AUDIO_CHUNK_DELAY = 0.05
-AUDIO_CONNECT_TIMEOUT = 20.0
-AUDIO_SEND_TIMEOUT = 20.0
-AUDIO_RESPONSE_TIMEOUT = 20.0
-AUDIO_CLOSE_TIMEOUT = 5.0
-AUDIO_TRANSFER_END_MARKER = b"DSY-AUDIO"
-AUDIO_TRANSFER_ACK = "完成接收".encode()
 
 # Precomputed 46-byte PCM WAV containing one zero-amplitude sample. This is the
 # shortest non-empty audio file representable in the feeder's validated format.
@@ -48,45 +29,38 @@ def build_ffmpeg_command(
     *,
     volume_percent: float = AUDIO_VOLUME_DEFAULT,
 ) -> tuple[str, ...]:
-    """Build a feeder-compatible conversion command with protective silence."""
+    """Build the conversion to the S30D's PCM 16-bit 22050 Hz mono WAV.
+
+    The app limits recordings to ten seconds; 250 ms of silence is added on
+    each side of that, so the speaker's fade-in and fade-out don't eat the
+    useful audio.
+    """
     volume_percent = validate_volume_percent(volume_percent)
-    command = [
-        ffmpeg_binary,
-        "-y",
-        "-i",
-        input_source,
-    ]
-    audio_filters = [
-        f"atrim=duration={AUDIO_MAX_DURATION}",
-        "asetpts=PTS-STARTPTS",
-    ]
+    audio_filters = ["atrim=duration=10", "asetpts=PTS-STARTPTS"]
     if volume_percent != AUDIO_VOLUME_DEFAULT:
         audio_filters.append(f"volume={volume_percent / 100:g}")
         if volume_percent > AUDIO_VOLUME_DEFAULT:
             audio_filters.append("alimiter=limit=0.95")
-    audio_filters.extend(
-        (
-            f"adelay=delays={AUDIO_SILENCE_PADDING_MILLISECONDS}:all=1",
-            f"apad=pad_dur={AUDIO_SILENCE_PADDING_DURATION:g}",
-        )
+    audio_filters += ["adelay=delays=250:all=1", "apad=pad_dur=0.25"]
+    return (
+        ffmpeg_binary,
+        "-y",
+        "-i",
+        input_source,
+        "-filter:a",
+        ",".join(audio_filters),
+        "-ar",
+        "22050",
+        "-ac",
+        "1",
+        "-sample_fmt",
+        "s16",
+        "-acodec",
+        "pcm_s16le",
+        "-t",
+        "10.5",
+        str(output_path),
     )
-    command.extend(("-filter:a", ",".join(audio_filters)))
-    command.extend(
-        (
-            "-ar",
-            str(AUDIO_SAMPLE_RATE),
-            "-ac",
-            "1",
-            "-sample_fmt",
-            "s16",
-            "-acodec",
-            "pcm_s16le",
-            "-t",
-            f"{AUDIO_MAX_OUTPUT_DURATION:g}",
-            str(output_path),
-        )
-    )
-    return tuple(command)
 
 
 def validate_volume_percent(value: float) -> float:
@@ -95,7 +69,7 @@ def validate_volume_percent(value: float) -> float:
         normalized = float(value)
     except (TypeError, ValueError) as err:
         raise HGSmartAudioError("Volume must be a percentage from 0 to 200") from err
-    if not AUDIO_VOLUME_MIN <= normalized <= AUDIO_VOLUME_MAX:
+    if not 0 <= normalized <= 200:
         raise HGSmartAudioError("Volume must be a percentage from 0 to 200")
     return normalized
 
@@ -157,16 +131,22 @@ async def async_send_audio(
     endpoint: str,
     audio: bytes,
     *,
-    connect_timeout: float = AUDIO_CONNECT_TIMEOUT,
-    send_timeout: float = AUDIO_SEND_TIMEOUT,
-    response_timeout: float = AUDIO_RESPONSE_TIMEOUT,
-    chunk_size: int = AUDIO_CHUNK_SIZE,
-    chunk_delay: float = AUDIO_CHUNK_DELAY,
+    connect_timeout: float = 20.0,
+    send_timeout: float = 20.0,
+    response_timeout: float = 20.0,
+    chunk_size: int = 4_096,
+    chunk_delay: float = 0.05,
     finalize_transfer: Callable[[], Awaitable[bool]] | None = None,
 ) -> None:
-    """Send a framed WAV and wait for the feeder's completion response."""
+    """Send a framed WAV and wait for the feeder's completion response.
+
+    Like the app, the WAV is followed by a ``DSY-AUDIO`` end marker and sent in
+    4 KiB chunks 50 ms apart; the feeder answers ``完成接收`` ("reception
+    completed") once it has stored the file.
+    """
     host, port = parse_endpoint(endpoint)
-    payload = audio + AUDIO_TRANSFER_END_MARKER
+    payload = audio + b"DSY-AUDIO"
+    ack = "完成接收".encode()
     transfer_error: BaseException | None = None
     finalize_error: Exception | None = None
     finalized = True
@@ -194,7 +174,7 @@ async def async_send_audio(
 
         response = bytearray()
         deadline = asyncio.get_running_loop().time() + response_timeout
-        while AUDIO_TRANSFER_ACK not in response:
+        while ack not in response:
             remaining = deadline - asyncio.get_running_loop().time()
             if remaining <= 0:
                 raise TimeoutError
@@ -229,7 +209,7 @@ async def async_send_audio(
         if writer is not None:
             writer.close()
             try:
-                await asyncio.wait_for(writer.wait_closed(), timeout=AUDIO_CLOSE_TIMEOUT)
+                await asyncio.wait_for(writer.wait_closed(), timeout=5.0)
             except TimeoutError:
                 writer.transport.abort()
             except OSError:
@@ -237,13 +217,8 @@ async def async_send_audio(
 
     if transfer_error is not None:
         raise transfer_error
-    if finalize_error is not None:
-        raise HGSmartAudioError(
-            f"Feeder at {host}:{port} confirmed the audio, but transfer mode "
-            "could not be closed"
-        ) from finalize_error
     if not finalized:
         raise HGSmartAudioError(
             f"Feeder at {host}:{port} confirmed the audio, but transfer mode "
             "could not be closed"
-        )
+        ) from finalize_error

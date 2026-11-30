@@ -66,11 +66,6 @@ def test_ffmpeg_applies_volume_and_limits_amplification(volume, filters):
     )
 
 
-def test_padding_does_not_reduce_useful_audio_limit():
-    assert audio.AUDIO_MAX_DURATION == 10
-    assert audio.AUDIO_MAX_OUTPUT_DURATION == 10.5
-
-
 def test_rejects_invalid_volume_percentage():
     with pytest.raises(audio.HGSmartAudioError, match="0 to 200"):
         audio.build_ffmpeg_command(
@@ -80,14 +75,14 @@ def test_rejects_invalid_volume_percentage():
 
 async def test_sends_framed_wav_and_waits_for_ack(socket_enabled):
     wav = b"RIFF" + bytes(range(256)) * 6
-    expected = wav + audio.AUDIO_TRANSFER_END_MARKER
+    expected = wav + b"DSY-AUDIO"
     received = asyncio.get_running_loop().create_future()
     finalize_transfer = AsyncMock(return_value=True)
 
     async def receive(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
         try:
             received.set_result(await reader.readexactly(len(expected)))
-            writer.write(audio.AUDIO_TRANSFER_ACK)
+            writer.write("完成接收".encode())
             await writer.drain()
             await reader.read()
         finally:
@@ -111,7 +106,7 @@ async def test_rejects_transfer_without_ack(socket_enabled):
 
     async def receive(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
         try:
-            await reader.readexactly(len(wav) + len(audio.AUDIO_TRANSFER_END_MARKER))
+            await reader.readexactly(len(wav) + len(b"DSY-AUDIO"))
         finally:
             writer.close()
             await writer.wait_closed()
