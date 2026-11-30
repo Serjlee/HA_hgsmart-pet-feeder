@@ -84,3 +84,11 @@ async def test_sound_services_reject_models_other_than_s30d(
 async def test_setup_does_not_load_the_sound_dependencies(hass, setup_integration):
     await setup_integration()
     assert "ffmpeg" not in hass.config.components
+
+
+async def test_sound_services_need_an_s30d_on_the_account(hass, cloud, setup_integration):
+    cloud.devices[FEEDER]["type"] = "S25D"
+    await setup_integration()
+    assert hass.services.has_service(DOMAIN, "feed")
+    assert not hass.services.has_service(DOMAIN, "upload_sound")
+    assert not hass.services.has_service(DOMAIN, "mute_meal_call")

@@ -45,8 +45,9 @@ the same schedules in the official app while compensation is pending.
 Use the `hgsmart.upload_sound` action and select an audio file from Home
 Assistant media. The integration converts it to the feeder's PCM 16-bit,
 22.05 kHz mono WAV format, uploads it to HGSmart, and transfers it to the feeder
-over the local network. Only the S30D is supported so far; other models are
-rejected until the transfer is validated on them.
+over the local network. Only the S30D is supported so far: the sound actions
+appear only when the account has one, and other models are rejected until the
+transfer is validated on them.
 
 Home Assistant and the feeder must be on the same LAN. When the device data
 contains a local IP, the integration uses it automatically. Otherwise, fill in

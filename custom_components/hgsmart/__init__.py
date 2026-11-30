@@ -515,19 +515,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             handle_feed_service,
         )
 
-    if not hass.services.has_service(DOMAIN, SERVICE_UPLOAD_SOUND):
-        hass.services.async_register(
-            DOMAIN,
-            SERVICE_UPLOAD_SOUND,
-            handle_upload_sound_service,
-        )
-
-    if not hass.services.has_service(DOMAIN, SERVICE_MUTE_MEAL_CALL):
-        hass.services.async_register(
-            DOMAIN,
-            SERVICE_MUTE_MEAL_CALL,
-            handle_mute_meal_call_service,
-        )
+    # Only accounts with a validated model get the sound services.
+    if any(
+        device_data["device_info"].get("type") in CUSTOM_SOUND_MODELS
+        for device_data in coordinator.data.values()
+    ):
+        for service, handler in (
+            (SERVICE_UPLOAD_SOUND, handle_upload_sound_service),
+            (SERVICE_MUTE_MEAL_CALL, handle_mute_meal_call_service),
+        ):
+            if not hass.services.has_service(DOMAIN, service):
+                hass.services.async_register(DOMAIN, service, handler)
 
     if not hass.services.has_service(DOMAIN, SERVICE_SET_SCHEDULE_DAYS):
         hass.services.async_register(
