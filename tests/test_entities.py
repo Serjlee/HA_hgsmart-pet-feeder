@@ -3,7 +3,13 @@
 from datetime import datetime, timezone
 
 import pytest
-from homeassistant.const import ATTR_ENTITY_ID, STATE_OFF, STATE_ON, STATE_UNAVAILABLE
+from homeassistant.const import (
+    ATTR_ENTITY_ID,
+    EntityCategory,
+    STATE_OFF,
+    STATE_ON,
+    STATE_UNAVAILABLE,
+)
 from homeassistant.core import State
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
@@ -162,6 +168,15 @@ async def test_sf35_states(hass, sf35, clock, setup_integration):
     assert hass.states.get("number.feeder_schedule_1_portions").attributes["max"] == 24
 
     ids = entity_ids(hass)
+    ent_reg = er.async_get(hass)
+    for config_eid in (
+        "select.feeder_lid_mode",
+        "select.feeder_lid_close_speed",
+        "number.feeder_lid_close_delay",
+        "number.feeder_meal_call_play_count",
+        "number.feeder_grams_per_portion",
+    ):
+        assert ent_reg.async_get(config_eid).entity_category is EntityCategory.CONFIG
     assert "time.feeder_schedule_10_time" in ids
     for missing in (
         "sensor.feeder_food_remaining",

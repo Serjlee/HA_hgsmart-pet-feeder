@@ -2,6 +2,7 @@
 from typing import Any
 
 from homeassistant.components.select import SelectEntity
+from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -177,6 +178,8 @@ class HGSmartMealCallSoundSelect(CoordinatorEntity, SelectEntity):
 
 class _HGSmartLidSelectBase(CoordinatorEntity, SelectEntity):
     """Shared optimistic update and preference helper for SF35 lid selects."""
+
+    _attr_entity_category = EntityCategory.CONFIG
 
     def __init__(
         self,

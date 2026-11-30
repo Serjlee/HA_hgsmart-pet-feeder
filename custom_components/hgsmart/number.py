@@ -328,6 +328,8 @@ class HGSmartGramsPerPortionNumber(CoordinatorEntity, RestoreEntity, NumberEntit
 class HGSmartLidCloseDelayNumber(CoordinatorEntity, NumberEntity):
     """Number entity for SF35 lid close delay (1-15 seconds)."""
 
+    _attr_entity_category = EntityCategory.CONFIG
+
     def __init__(
         self,
         coordinator: HGSmartDataUpdateCoordinator,
@@ -410,6 +412,8 @@ class HGSmartLidCloseDelayNumber(CoordinatorEntity, NumberEntity):
 
 class HGSmartMealCallPlayCountNumber(CoordinatorEntity, NumberEntity):
     """Number entity for SF35 meal-call play count (0=mute, 1-3)."""
+
+    _attr_entity_category = EntityCategory.CONFIG
 
     def __init__(
         self,
