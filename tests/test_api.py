@@ -392,6 +392,17 @@ async def test_voice_transfer_commands(cloud, client):
         assert_command(request, identifier, value)
 
 
+async def test_command_resends_multipart_form_after_refresh(cloud, client):
+    cloud.access_token = "access-2"
+    cloud.reply("POST", "/oauth/refreshToken", {"code": 200, "data": TOKENS})
+
+    assert await client.set_button_lockout(DEVICE, True)
+    attribute = f"PUT /app/device/attribute/{DEVICE}"
+    assert cloud.paths() == [attribute, "POST /oauth/refreshToken", attribute]
+    assert_command(cloud.requests[-1], "child", "1")
+    assert cloud.requests[-1].headers["Authorization"] == "Bearer access-2"
+
+
 async def test_voice_upload_resends_multipart_file_after_refresh(cloud, client):
     url = "https://example.invalid/recording.wav"
     path = "/app/device/uploadVoiceFile"

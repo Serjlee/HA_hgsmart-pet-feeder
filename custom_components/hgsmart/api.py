@@ -82,64 +82,63 @@ class HGSmartApiClient:
         return headers
 
     async def _request(
-        self, method: str, url: str, **kwargs: Any
+        self,
+        method: str,
+        url: str,
+        *,
+        form: Callable[[], aiohttp.FormData] | None = None,
+        timeout: float = 10,
+        **kwargs: Any,
     ) -> dict[str, Any] | None:
-        """Execute an API request with token refresh logic."""
-        headers = kwargs.pop("headers", self._get_headers())
+        """Execute an API request, refreshing the token once on a 401.
 
-        # Ensure authorization header is set if not present and we have a token
-        if "Authorization" not in headers and self.access_token:
-            headers["Authorization"] = f"Bearer {self.access_token}"
-
+        ``form`` builds a multipart body; aiohttp can send a FormData only once,
+        so it is rebuilt for the retry.
+        """
         session = self._ensure_session()
 
-        try:
+        async def send() -> dict[str, Any] | None:
+            headers = self._get_headers()
+            if form is not None:
+                # Let aiohttp set the multipart Content-Type with its boundary
+                del headers["Content-Type"]
+                kwargs["data"] = form()
             async with session.request(
-                method, url, headers=headers, timeout=aiohttp.ClientTimeout(total=10), **kwargs
+                method,
+                url,
+                headers=headers,
+                timeout=aiohttp.ClientTimeout(total=timeout),
+                **kwargs,
             ) as response:
                 try:
-                    data = await response.json()
+                    return await response.json()
                 except aiohttp.ContentTypeError:
                     _LOGGER.error("Failed to parse JSON response from %s", url)
                     return None
 
-                if data.get("code") == 200:
-                    return data
-                elif data.get("code") == 401:
-                    # Token expired, try refresh
-                    _LOGGER.info("Token expired, attempting refresh")
-                    try:
-                        refreshed = await self.refresh_access_token()
-                    except HGSmartConnectionError as err:
-                        # Server trouble, not bad credentials: retry next poll
-                        _LOGGER.warning("Token refresh failed, will retry: %s", err)
-                        return None
-                    if refreshed:
-                        # Update headers with new token
-                        headers["Authorization"] = f"Bearer {self.access_token}"
-                        # Retry request
-                        async with session.request(
-                            method, url, headers=headers, timeout=aiohttp.ClientTimeout(total=10), **kwargs
-                        ) as retry_response:
-                            try:
-                                retry_data = await retry_response.json()
-                                if retry_data.get("code") == 200:
-                                    return retry_data
-                                else:
-                                    _LOGGER.error("Request failed after refresh: %s", retry_data.get("msg"))
-                                    return None
-                            except aiohttp.ContentTypeError:
-                                _LOGGER.error("Failed to parse JSON response on retry from %s", url)
-                                return None
-                    else:
-                        raise HGSmartAuthError("Token refresh failed; reauthentication required")
-                else:
-                    _LOGGER.error("Request failed: %s", data.get("msg"))
+        try:
+            data = await send()
+            if data and data.get("code") == 401:
+                _LOGGER.info("Token expired, attempting refresh")
+                try:
+                    refreshed = await self.refresh_access_token()
+                except HGSmartConnectionError as err:
+                    # Server trouble, not bad credentials: retry next poll
+                    _LOGGER.warning("Token refresh failed, will retry: %s", err)
                     return None
-
+                if not refreshed:
+                    raise HGSmartAuthError("Token refresh failed; reauthentication required")
+                data = await send()
         except (aiohttp.ClientError, asyncio.TimeoutError) as e:
             _LOGGER.exception("Request error to %s: %s", url, e)
             return None
+
+        if data is None:
+            return None
+        if data.get("code") != 200:
+            _LOGGER.error("Request to %s failed: %s", url, data.get("msg"))
+            return None
+        return data
 
     async def authenticate(self) -> bool:
         """Authenticate using refresh token if available, otherwise login with password."""
@@ -310,22 +309,20 @@ class HGSmartApiClient:
     ) -> bool:
         """Send one ctrl JSON blob via PUT …/attribute/{id} (multipart ``command`` field)."""
         url = f"{BASE_URL}/app/device/attribute/{device_id}"
-        current_time_ms = int(time.time() * 1000)
-        spoofed_uuid = uuid.uuid1(node=0x8DD711617773, clock_seq=0x8697)
-        message_id = spoofed_uuid.hex
-        payload_dict = {
-            "ctrl": {"identifier": identifier, "value": value},
-            "ctrl_time": str(current_time_ms),
-            "message_id": message_id,
-        }
-        headers = self._get_headers()
-        if "Content-Type" in headers:
-            del headers["Content-Type"]
-        payload_json = json.dumps(payload_dict)
-        form = aiohttp.FormData()
-        form.add_field("command", payload_json, content_type="application/json")
-        result = await self._request("PUT", url, headers=headers, data=form)
-        return result is not None
+        command = json.dumps(
+            {
+                "ctrl": {"identifier": identifier, "value": value},
+                "ctrl_time": str(int(time.time() * 1000)),
+                "message_id": uuid.uuid1(node=0x8DD711617773, clock_seq=0x8697).hex,
+            }
+        )
+
+        def build_form() -> aiohttp.FormData:
+            form = aiohttp.FormData()
+            form.add_field("command", command, content_type="application/json")
+            return form
+
+        return await self._request("PUT", url, form=build_form) is not None
 
     async def set_meal_call_sound_mode(
         self, device_id: str, custom_recording: bool
@@ -355,46 +352,13 @@ class HGSmartApiClient:
         """Upload a feeder-compatible WAV and return its platform URL."""
         url = f"{BASE_URL}/app/device/uploadVoiceFile"
 
-        async def _upload_once() -> dict[str, Any] | None:
-            headers = self._get_headers()
-            headers.pop("Content-Type", None)
+        def build_form() -> aiohttp.FormData:
             form = aiohttp.FormData()
-            form.add_field(
-                "voiceFile",
-                audio,
-                filename=filename,
-                content_type="audio/wav",
-            )
-            session = self._ensure_session()
-            async with session.post(
-                url,
-                headers=headers,
-                data=form,
-                timeout=aiohttp.ClientTimeout(total=30),
-            ) as response:
-                try:
-                    return await response.json()
-                except aiohttp.ContentTypeError:
-                    _LOGGER.error("Voice upload response was not JSON")
-                    return None
+            form.add_field("voiceFile", audio, filename=filename, content_type="audio/wav")
+            return form
 
-        try:
-            data = await _upload_once()
-            if data and data.get("code") == 401:
-                _LOGGER.info("Token expired during voice upload, attempting refresh")
-                if not await self.refresh_access_token():
-                    raise HGSmartAuthError(
-                        "Token refresh failed; reauthentication required"
-                    )
-                data = await _upload_once()
-        except (aiohttp.ClientError, asyncio.TimeoutError) as err:
-            _LOGGER.exception("Voice upload request failed: %s", err)
-            return None
-
-        if not data or data.get("code") != 200:
-            _LOGGER.error(
-                "Voice upload failed: %s", data.get("msg") if data else "no response"
-            )
+        data = await self._request("POST", url, form=build_form, timeout=30)
+        if data is None:
             return None
 
         result = data.get("data")
@@ -447,37 +411,12 @@ class HGSmartApiClient:
             )
             return False
 
-        url = f"{BASE_URL}/app/device/attribute/{device_id}"
-
-        # Build command payload
-        current_time_ms = int(time.time() * 1000)
-        spoofed_uuid = uuid.uuid1(node=0x8DD711617773, clock_seq=0x8697)
-        message_id = spoofed_uuid.hex
-
         # "01" + UTC hour + minute + portions, 2-digit decimal: the same frame
         # format the feeder reports in userfoodframe / autofoodframe.
         now_utc = datetime.now(timezone.utc)
         command_value = f"01{now_utc.hour:02d}{now_utc.minute:02d}{portions:02d}"
 
-        payload_dict = {
-            "ctrl": {"identifier": "userfoodframe", "value": command_value},
-            "ctrl_time": str(current_time_ms),
-            "message_id": message_id,
-        }
-
-        # Override headers because we are sending form data, not json
-        headers = self._get_headers()
-        # Remove Content-Type so aiohttp can set it for multipart/form-data
-        if "Content-Type" in headers:
-            del headers["Content-Type"]
-
-        payload_json = json.dumps(payload_dict)
-
-        # Create multipart form data
-        data = aiohttp.FormData()
-        data.add_field('command', payload_json, content_type='application/json')
-
-        result = await self._request("PUT", url, headers=headers, data=data)
+        result = await self._put_ctrl_command(device_id, "userfoodframe", command_value)
 
         if result:
             _LOGGER.info("Feed command sent successfully to %s (%d portions)", device_id, portions)
@@ -542,34 +481,11 @@ class HGSmartApiClient:
         """
         from .helpers import build_plan_value
 
-        url = f"{BASE_URL}/app/device/attribute/{device_id}"
-
-        # Build command payload
-        current_time_ms = int(time.time() * 1000)
-        spoofed_uuid = uuid.uuid1(node=0x8DD711617773, clock_seq=0x8697)
-        message_id = spoofed_uuid.hex
-
         command_value = build_plan_value(
             hour, minute, portions, slot, enabled, suffix
         )
 
-        payload_dict = {
-            "ctrl": {"identifier": "plan", "value": command_value},
-            "ctrl_time": str(current_time_ms),
-            "message_id": message_id,
-        }
-
-        # Use form data like other device commands
-        headers = self._get_headers()
-        if "Content-Type" in headers:
-            del headers["Content-Type"]
-
-        payload_json = json.dumps(payload_dict)
-
-        data = aiohttp.FormData()
-        data.add_field("command", payload_json, content_type="application/json")
-
-        result = await self._request("PUT", url, headers=headers, data=data)
+        result = await self._put_ctrl_command(device_id, "plan", command_value)
 
         if result:
             _LOGGER.info(
