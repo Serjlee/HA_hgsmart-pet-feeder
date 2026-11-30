@@ -37,6 +37,7 @@ from .const import (
     CONF_COMPENSATE_TIMEZONE_OFFSET,
     CONF_REFRESH_TOKEN,
     CONF_UPDATE_INTERVAL,
+    CUSTOM_SOUND_MODELS,
     DEFAULT_UPDATE_INTERVAL,
     DOMAIN,
     MAX_SCHEDULE_SLOTS,
@@ -155,6 +156,11 @@ def _resolve_audio_devices(
             )
         cloud_device_id, api_client, device_coordinator, entry_data = runtime
         device_data = device_coordinator.data[cloud_device_id]
+        model = device_data["device_info"].get("type")
+        if model not in CUSTOM_SOUND_MODELS:
+            raise HomeAssistantError(
+                f"Custom meal-call sounds are only supported on the S30D, not {model}"
+            )
         endpoint = (
             endpoint_override.strip()
             if isinstance(endpoint_override, str) and endpoint_override.strip()

@@ -60,3 +60,22 @@ async def test_mute_service_activates_confirmed_transfers_and_refreshes_once(
     api.finish_custom_voice_transfer.assert_any_await(FEEDER)
     api.finish_custom_voice_transfer.assert_any_await("second")
     refresh.assert_awaited_once_with()
+
+
+async def test_sound_services_reject_models_other_than_s30d(
+    hass, cloud, setup_integration
+):
+    cloud.attributes[FEEDER]["localIp"] = "127.0.0.1"
+    cloud.add_device("s25", "S25D", localIp="127.0.0.2")
+    await setup_integration()
+
+    registry = dr.async_get(hass)
+    device_ids = [
+        registry.async_get_device_by_identifier((DOMAIN, cloud_id), ENTRY_ID).id
+        for cloud_id in (FEEDER, "s25")
+    ]
+    with pytest.raises(HomeAssistantError, match="only supported on the S30D, not S25D"):
+        await hass.services.async_call(
+            DOMAIN, "mute_meal_call", {"device_id": device_ids}, blocking=True
+        )
+    cloud.api.upload_voice_file.assert_not_awaited()

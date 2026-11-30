@@ -13,7 +13,7 @@ This integration was developed through reverse engineering of the HGSmart Androi
 - Service for custom integrations / schedules (but you'll need to trust the HGSmart APIs and the pet feeder Wi-Fi connectivity)
 - Eating sensors for supported devices
 - Event logs
-- Custom meal-call sound upload from Home Assistant media
+- Custom meal-call sound upload from Home Assistant media (S30D only)
 
 ## Automatic timezone compensation
 
@@ -45,7 +45,8 @@ the same schedules in the official app while compensation is pending.
 Use the `hgsmart.upload_sound` action and select an audio file from Home
 Assistant media. The integration converts it to the feeder's PCM 16-bit,
 22.05 kHz mono WAV format, uploads it to HGSmart, and transfers it to the feeder
-over the local network.
+over the local network. Only the S30D is supported so far; other models are
+rejected until the transfer is validated on them.
 
 Home Assistant and the feeder must be on the same LAN. When the device data
 contains a local IP, the integration uses it automatically. Otherwise, fill in

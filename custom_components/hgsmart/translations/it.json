@@ -79,7 +79,7 @@
     },
     "upload_sound": {
       "name": "Carica suono del pasto",
-      "description": "Converte un file audio e lo installa come suono personalizzato del pasto.",
+      "description": "Converte un file audio e lo installa come suono personalizzato del pasto. Supportato solo sull'S30D.",
       "fields": {
         "media": {
           "name": "File audio",
@@ -97,7 +97,7 @@
     },
     "mute_meal_call": {
       "name": "Disattiva il suono del pasto",
-      "description": "Installa il suono valido più breve a volume zero per mantenere silenziosi i pasti programmati.",
+      "description": "Installa il suono valido più breve a volume zero per mantenere silenziosi i pasti programmati. Supportato solo sull'S30D.",
       "fields": {
         "host": {
           "name": "Host",

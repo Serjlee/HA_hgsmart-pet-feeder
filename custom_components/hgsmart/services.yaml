@@ -65,6 +65,7 @@ upload_sound:
   name: Upload meal-call sound
   description: >-
     Convert an audio file and install it as the feeder's custom meal-call sound.
+    Only supported on the S30D.
     Home Assistant and the feeder must be on the same local network.
   fields:
     device_id:
@@ -73,7 +74,9 @@ upload_sound:
       required: true
       selector:
         device:
-          integration: hgsmart
+          filter:
+            - integration: hgsmart
+              model: S30D
     media:
       name: Audio file
       description: Audio from a Home Assistant media source
@@ -108,7 +111,8 @@ mute_meal_call:
   name: Disable meal-call sound
   description: >-
     Install the shortest valid zero-volume sound so scheduled meals remain
-    silent. Home Assistant and the feeder must be on the same local network.
+    silent. Only supported on the S30D. Home Assistant and the feeder must be on
+    the same local network.
   fields:
     device_id:
       name: Device
@@ -116,7 +120,9 @@ mute_meal_call:
       required: true
       selector:
         device:
-          integration: hgsmart
+          filter:
+            - integration: hgsmart
+              model: S30D
     host:
       name: Host
       description: >-

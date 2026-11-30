@@ -44,7 +44,7 @@ def _load_component_module(name: str) -> ModuleType:
     return module
 
 
-_load_component_module("const")
+const_module = _load_component_module("const")
 audio_module = _load_component_module("audio")
 api_module = _load_component_module("api")
 
@@ -127,7 +127,7 @@ def _select_device(devices: list[dict[str, object]], requested_id: str | None):
     supported = [
         device
         for device in devices
-        if str(device.get("type", "")).startswith(("S25", "S30"))
+        if device.get("type") in const_module.CUSTOM_SOUND_MODELS
     ]
     if requested_id:
         for device in supported:

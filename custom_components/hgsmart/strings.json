@@ -79,7 +79,7 @@
     },
     "upload_sound": {
       "name": "Upload meal-call sound",
-      "description": "Convert an audio file and install it as the feeder's custom meal-call sound.",
+      "description": "Convert an audio file and install it as the feeder's custom meal-call sound. Only supported on the S30D.",
       "fields": {
         "media": {
           "name": "Audio file",
@@ -97,7 +97,7 @@
     },
     "mute_meal_call": {
       "name": "Disable meal-call sound",
-      "description": "Install the shortest valid zero-volume sound so scheduled meals remain silent.",
+      "description": "Install the shortest valid zero-volume sound so scheduled meals remain silent. Only supported on the S30D.",
       "fields": {
         "host": {
           "name": "Host",

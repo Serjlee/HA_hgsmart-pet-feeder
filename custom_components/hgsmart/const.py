@@ -30,3 +30,6 @@ ATTR_CHILD = "child"  # button lockout (0=off, 1=on)
 
 # Models tested with this integration; others load as generic feeders
 SUPPORTED_MODEL_PREFIXES = ("S25", "S30")
+
+# Models whose custom meal-call sound upload was validated on hardware
+CUSTOM_SOUND_MODELS = ("S30D",)
