@@ -4,8 +4,10 @@ from datetime import datetime, timezone
 
 import pytest
 from homeassistant.const import ATTR_ENTITY_ID, STATE_OFF, STATE_ON, STATE_UNAVAILABLE
+from homeassistant.core import State
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
+from pytest_homeassistant.common import mock_restore_cache
 
 from custom_components.hgsmart.const import (
     DOMAIN,
@@ -379,3 +381,12 @@ async def test_sf35_removes_retired_entities_from_registry(hass, sf35, clock):
     ids = entity_ids(hass)
     assert "binary_sensor.feeder_low_food" in ids
     assert "number.feeder_meal_call_play_count" in ids
+
+
+async def test_grams_per_portion_restore_refreshes_food_dispensed(
+    hass, sf35, clock, setup_integration
+):
+    mock_restore_cache(hass, [State("number.feeder_grams_per_portion", "5.0")])
+    await setup_integration()
+    assert state(hass, "number.feeder_grams_per_portion") == "5.0"
+    assert float(state(hass, "sensor.feeder_today_s_food_dispensed")) == 35.0

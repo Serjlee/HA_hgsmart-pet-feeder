@@ -302,6 +302,7 @@ class HGSmartGramsPerPortionNumber(CoordinatorEntity, RestoreEntity, NumberEntit
                 except (ValueError, TypeError):
                     pass
         self._grams_per_portion[self.device_id] = self._native_value
+        self.coordinator.async_update_listeners()
 
     @property
     def native_value(self) -> float:
