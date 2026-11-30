@@ -48,9 +48,16 @@ def sf35(cloud):
         "plan0": build_plan_value(18, 30, 12, 0, True, "_1010100"),
         "batinfo": "21085",
         "capstatus": "1",
+        "capmode": "1101",
+        "choosevoice": "1",
         "eattime": "206_134167160033221",
     }
     cloud.stats[FEEDER] = {"remaining": 0, "eating": [{"type": "0", "time": 2, "duration": 40}]}
+    cloud.events[FEEDER] = [
+        {"createTime": "2026-11-23 12:00", "eventDesc": "Henry ate for 01m 30s.", "event": "1_51"},
+        {"createTime": "2026-11-23 11:00", "eventDesc": "Manual feeding of 2 portion(s).", "event": "1_2"},
+        {"createTime": "2026-11-23 08:00", "eventDesc": "Scheduled distribution of 5 portion(s).", "event": "1_1"},
+    ]
     return cloud
 
 
@@ -84,6 +91,11 @@ async def test_s30d_states(hass, cloud, clock, setup_integration):
     assert state(hass, "sensor.feeder_left_bowl_eating_duration") == "120"
     assert state(hass, "sensor.feeder_right_bowl_eating_count") == "1"
     assert state(hass, "sensor.feeder_right_bowl_eating_duration") == "30"
+    assert (
+        hass.states.get("sensor.feeder_left_bowl_eating_duration").attributes["state_class"]
+        == "total_increasing"
+    )
+    assert hass.states.get("number.feeder_manual_feed_portions").attributes["max"] == 9
     # Non-hopper-2 models count every event except feedings
     events = hass.states.get("sensor.feeder_today_s_events")
     assert events.state == "1"
@@ -115,9 +127,20 @@ async def test_sf35_states(hass, sf35, clock, setup_integration):
     assert state(hass, "binary_sensor.feeder_battery_backup") == STATE_ON
     assert state(hass, "binary_sensor.feeder_battery_charging") == STATE_ON
     assert state(hass, "binary_sensor.feeder_lid") == STATE_ON
-    # SF-series report their single bowl as type "0"
+    # SF-series report their single bowl as type "0" and average meal duration
     assert state(hass, "sensor.feeder_eating_count") == "2"
     assert state(hass, "sensor.feeder_eating_duration") == "40"
+    assert hass.states.get("sensor.feeder_eating_duration").attributes["state_class"] == "measurement"
+    assert hass.states.get("number.feeder_manual_feed_portions").attributes["max"] == 6
+    portions = hass.states.get("sensor.feeder_today_s_dispensed_portions")
+    assert portions.state == "7"
+    assert portions.attributes["scheduled_portions"] == 5
+    assert portions.attributes["manual_portions"] == 2
+    assert float(state(hass, "sensor.feeder_today_s_food_dispensed")) == 70.0
+    assert state(hass, "select.feeder_lid_mode") == "Recognition Mode"
+    assert state(hass, "select.feeder_lid_close_speed") == "Fast"
+    assert state(hass, "number.feeder_lid_close_delay") == "1"
+    assert state(hass, "number.feeder_meal_call_play_count") == "1"
     meal = hass.states.get("sensor.feeder_last_meal_duration")
     assert meal.state == "206"
     assert meal.attributes["rfid_tag"] == "134167160033221"
@@ -133,6 +156,7 @@ async def test_sf35_states(hass, sf35, clock, setup_integration):
         "sensor.feeder_food_remaining",
         "number.feeder_set_food_remaining",
         "switch.feeder_button_lockout",
+        "select.feeder_meal_call_sound",
         "sensor.feeder_left_bowl_eating_count",
     ):
         assert missing not in ids
@@ -269,3 +293,38 @@ async def test_failed_meal_call_sound_rolls_back(hass, cloud, clock, setup_integ
             option=MEAL_CALL_OPTION_DEFAULT,
         )
     assert state(hass, "select.feeder_meal_call_sound") == MEAL_CALL_OPTION_CUSTOM
+
+
+
+async def test_sf35_lid_controls_and_memory(hass, sf35, clock, setup_integration):
+    await setup_integration()
+    await call(hass, "select", "select_option", "select.feeder_lid_close_speed", option="Normal")
+    assert sf35.attributes[FEEDER]["capmode"] == "1201"
+    await call(hass, "number", "set_value", "number.feeder_lid_close_delay", value=5)
+    assert sf35.attributes[FEEDER]["capmode"] == "1205"
+
+    await call(hass, "select", "select_option", "select.feeder_lid_mode", option="Always Open")
+    assert sf35.attributes[FEEDER]["capmode"] == "0000"
+    await call(
+        hass, "select", "select_option", "select.feeder_lid_mode", option="Recognition Mode"
+    )
+    assert sf35.attributes[FEEDER]["capmode"] == "1205"
+
+    await call(hass, "button", "press", "button.feeder_close_lid")
+    assert state(hass, "binary_sensor.feeder_lid") == STATE_OFF
+    await call(hass, "button", "press", "button.feeder_open_lid")
+    assert state(hass, "binary_sensor.feeder_lid") == STATE_ON
+
+
+async def test_sf35_meal_call_play_count(hass, sf35, clock, setup_integration):
+    await setup_integration()
+    await call(hass, "number", "set_value", "number.feeder_meal_call_play_count", value=3)
+    assert sf35.attributes[FEEDER]["choosevoice"] == "3"
+    await call(hass, "number", "set_value", "number.feeder_meal_call_play_count", value=0)
+    assert sf35.attributes[FEEDER]["choosevoice"] == "0"
+
+
+async def test_grams_per_portion_updates_food_dispensed(hass, sf35, clock, setup_integration):
+    await setup_integration()
+    await call(hass, "number", "set_value", "number.feeder_grams_per_portion", value=8.5)
+    assert float(state(hass, "sensor.feeder_today_s_food_dispensed")) == 59.5

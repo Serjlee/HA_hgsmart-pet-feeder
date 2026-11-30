@@ -9,13 +9,18 @@ from homeassistant.components.sensor import (
     SensorEntity,
     SensorStateClass,
 )
-from homeassistant.const import PERCENTAGE, UnitOfTime
+from homeassistant.const import PERCENTAGE, UnitOfMass, UnitOfTime
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
-from .coordinator import HGSmartConfigEntry, HGSmartDataUpdateCoordinator
+from .const import DEFAULT_GRAMS_PER_PORTION
+from .coordinator import (
+    HGSmartConfigEntry,
+    HGSmartDataUpdateCoordinator,
+    HGSmartRuntimeData,
+)
 from .helpers import (
     get_device_info,
     has_weekday_mask,
@@ -24,6 +29,7 @@ from .helpers import (
     parse_batinfo,
     parse_eattime,
     parse_manual_feed_frame,
+    parse_today_dispensed,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -101,6 +107,13 @@ async def async_setup_entry(
         # Add today's events sensor
         entities.append(
             HGSmartTodayEventsSensor(coordinator, device_id, device_info)
+        )
+        # Daily dispensed portions and estimated food weight
+        entities.append(
+            HGSmartTodayPortionsSensor(coordinator, device_id, device_info)
+        )
+        entities.append(
+            HGSmartTodayFoodDispensedSensor(coordinator, entry.runtime_data, device_id, device_info)
         )
 
     async_add_entities(entities)
@@ -286,7 +299,12 @@ class HGSmartEatingDurationSensor(HGSmartSensorBase):
             self._attr_name = f"{device_info['name']} Eating Duration"
         self._attr_device_class = SensorDeviceClass.DURATION
         self._attr_native_unit_of_measurement = UnitOfTime.SECONDS
-        self._attr_state_class = SensorStateClass.TOTAL_INCREASING
+        # SF35 summary reports average meal duration, which can decrease mid-day
+        self._attr_state_class = (
+            SensorStateClass.MEASUREMENT
+            if is_sf_model(device_info)
+            else SensorStateClass.TOTAL_INCREASING
+        )
 
     @property
     def native_value(self) -> int | None:
@@ -524,3 +542,79 @@ class HGSmartLastManualFeedSensor(_HGSmartFeedTimeSensor):
         if not parsed:
             return None
         return {"portions": parsed["portions"], "source": parsed["source"]}
+
+
+class HGSmartTodayPortionsSensor(HGSmartSensorBase):
+    """Total portions dispensed today from scheduled and manual feeds."""
+
+    def __init__(
+        self,
+        coordinator: HGSmartDataUpdateCoordinator,
+        device_id: str,
+        device_info: dict[str, Any],
+    ) -> None:
+        """Initialize the sensor."""
+        super().__init__(coordinator, device_id, device_info)
+        self._attr_unique_id = f"{device_id}_today_portions"
+        self._attr_name = f"{device_info['name']} Today's Dispensed Portions"
+        self._attr_state_class = SensorStateClass.TOTAL_INCREASING
+        self._attr_icon = "mdi:bowl-mix"
+
+    def _dispensed(self) -> dict[str, Any]:
+        device_data = self.coordinator.data.get(self.device_id) or {}
+        today_events = device_data.get("today_events") or {}
+        return parse_today_dispensed(today_events.get("events"))
+
+    @property
+    def native_value(self) -> int | None:
+        """Return total portions dispensed today."""
+        if not self.coordinator.data.get(self.device_id):
+            return None
+        return self._dispensed()["total_portions"]
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Return scheduled vs. manual portion breakdown."""
+        data = self._dispensed()
+        return {
+            "scheduled_portions": data["scheduled_portions"],
+            "manual_portions": data["manual_portions"],
+            "feed_count": data["feed_count"],
+            "last_feed_time": data["last_feed_time"],
+            "last_feed_portions": data["last_feed_portions"],
+        }
+
+
+class HGSmartTodayFoodDispensedSensor(HGSmartSensorBase):
+    """Estimated grams of food dispensed today (portions * grams_per_portion)."""
+
+    _attr_device_class = SensorDeviceClass.WEIGHT
+    _attr_native_unit_of_measurement = UnitOfMass.GRAMS
+    _attr_state_class = SensorStateClass.MEASUREMENT
+
+    def __init__(
+        self,
+        coordinator: HGSmartDataUpdateCoordinator,
+        runtime_data: HGSmartRuntimeData,
+        device_id: str,
+        device_info: dict[str, Any],
+    ) -> None:
+        """Initialize the sensor."""
+        super().__init__(coordinator, device_id, device_info)
+        self.runtime_data = runtime_data
+        self._attr_unique_id = f"{device_id}_today_food_dispensed"
+        self._attr_name = f"{device_info['name']} Today's Food Dispensed"
+        self._attr_icon = "mdi:weight-gram"
+
+    @property
+    def native_value(self) -> float | None:
+        """Return total grams dispensed today."""
+        device_data = self.coordinator.data.get(self.device_id)
+        if not device_data:
+            return None
+        today_events = device_data.get("today_events") or {}
+        portions = parse_today_dispensed(today_events.get("events"))["total_portions"]
+        grams = self.runtime_data.grams_per_portion.get(
+            self.device_id, DEFAULT_GRAMS_PER_PORTION
+        )
+        return round(portions * grams, 1)

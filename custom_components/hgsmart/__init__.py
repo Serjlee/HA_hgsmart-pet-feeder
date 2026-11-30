@@ -38,6 +38,7 @@ from .const import (
     DEFAULT_UPDATE_INTERVAL,
     DOMAIN,
     MAX_SCHEDULE_SLOTS,
+    MIN_PORTIONS,
     WEEKDAYS,
 )
 from .coordinator import (
@@ -45,7 +46,7 @@ from .coordinator import (
     HGSmartDataUpdateCoordinator,
     HGSmartRuntimeData,
 )
-from .helpers import api_locale_from_hass, api_timezone_from_hass
+from .helpers import api_locale_from_hass, api_timezone_from_hass, get_max_manual_portions
 from .schedule_offsets import (
     OFFSET_CHECK_INTERVAL,
     HGSmartScheduleOffsets,
@@ -344,7 +345,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGSmartConfigEntry) -> b
                     ha_device_id,
                 )
                 continue
-            cloud_device_id, api_client, _, _ = runtime
+            cloud_device_id, api_client, device_coordinator, _ = runtime
+            device_info = device_coordinator.data[cloud_device_id].get("device_info") or {}
+            max_portions = get_max_manual_portions(device_info)
+            if not (MIN_PORTIONS <= portions <= max_portions):
+                raise HomeAssistantError(
+                    f"Invalid portions {portions} for {cloud_device_id}: "
+                    f"must be between {MIN_PORTIONS} and {max_portions}"
+                )
             success = await api_client.send_feed_command(cloud_device_id, portions)
 
             if not success:

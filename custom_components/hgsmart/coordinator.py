@@ -376,6 +376,8 @@ class HGSmartRuntimeData:
     options: dict[str, Any]
     # Portions the feed button dispenses, set by the number entity, per device
     manual_feed_portions: dict[str, int] = field(default_factory=dict)
+    grams_per_portion: dict[str, float] = field(default_factory=dict)
+    lid_prefs: dict[str, dict[str, Any]] = field(default_factory=dict)
     voice_upload_locks: dict[str, asyncio.Lock] = field(default_factory=dict)
 
 

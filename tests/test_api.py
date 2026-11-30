@@ -478,3 +478,32 @@ async def test_refused_commands(cloud, client, command):
     ):
         cloud.reply("PUT", path, refused)
     assert not await command(client)
+
+
+
+async def test_set_lid_mode(cloud, client):
+    assert await client.set_lid_mode(DEVICE, "1205")
+    assert_command(cloud.requests[-1], "capmode", "1205")
+
+
+async def test_set_lid_mode_rejects_invalid(cloud, client):
+    assert not await client.set_lid_mode(DEVICE, "9999")
+    assert cloud.requests == []
+
+
+@pytest.mark.parametrize(("open_lid", "value"), [(True, "1"), (False, "0")])
+async def test_set_lid_open(cloud, client, open_lid, value):
+    assert await client.set_lid_open(DEVICE, open_lid)
+    assert_command(cloud.requests[-1], "capstatus", value)
+
+
+@pytest.mark.parametrize("count", [0, 1, 3])
+async def test_set_voice_play_count(cloud, client, count):
+    assert await client.set_voice_play_count(DEVICE, count)
+    assert_command(cloud.requests[-1], "choosevoice", str(count))
+
+
+@pytest.mark.parametrize("count", [-1, 4])
+async def test_set_voice_play_count_rejects_invalid(cloud, client, count):
+    assert not await client.set_voice_play_count(DEVICE, count)
+    assert cloud.requests == []
