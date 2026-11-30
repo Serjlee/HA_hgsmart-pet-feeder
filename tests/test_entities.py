@@ -157,7 +157,7 @@ async def test_sf35_states(hass, sf35, clock, setup_integration):
     assert state(hass, "select.feeder_lid_mode") == "Recognition Mode"
     assert state(hass, "select.feeder_lid_close_speed") == "Fast"
     assert state(hass, "number.feeder_lid_close_delay") == "1"
-    assert state(hass, "number.feeder_meal_call_play_count") == "1"
+    assert state(hass, "select.feeder_meal_call") == "1x"
     meal = hass.states.get("sensor.feeder_last_meal_duration")
     assert meal.state == "206"
     assert meal.attributes["rfid_tag"] == "134167160033221"
@@ -173,7 +173,7 @@ async def test_sf35_states(hass, sf35, clock, setup_integration):
         "select.feeder_lid_mode",
         "select.feeder_lid_close_speed",
         "number.feeder_lid_close_delay",
-        "number.feeder_meal_call_play_count",
+        "select.feeder_meal_call",
         "number.feeder_grams_per_portion",
     ):
         assert ent_reg.async_get(config_eid).entity_category is EntityCategory.CONFIG
@@ -181,6 +181,7 @@ async def test_sf35_states(hass, sf35, clock, setup_integration):
     for missing in (
         "sensor.feeder_food_remaining",
         "number.feeder_set_food_remaining",
+        "number.feeder_meal_call_play_count",
         "switch.feeder_button_lockout",
         "select.feeder_meal_call_sound",
         "sensor.feeder_left_bowl_eating_count",
@@ -344,10 +345,12 @@ async def test_sf35_lid_controls_and_memory(hass, sf35, clock, setup_integration
 
 async def test_sf35_meal_call_play_count(hass, sf35, clock, setup_integration):
     await setup_integration()
-    await call(hass, "number", "set_value", "number.feeder_meal_call_play_count", value=3)
+    await call(hass, "select", "select_option", "select.feeder_meal_call", option="3x")
     assert sf35.attributes[FEEDER]["choosevoice"] == "3"
-    await call(hass, "number", "set_value", "number.feeder_meal_call_play_count", value=0)
+    assert state(hass, "select.feeder_meal_call") == "3x"
+    await call(hass, "select", "select_option", "select.feeder_meal_call", option="Mute")
     assert sf35.attributes[FEEDER]["choosevoice"] == "0"
+    assert state(hass, "select.feeder_meal_call") == "Mute"
 
 
 async def test_grams_per_portion_updates_food_dispensed(hass, sf35, clock, setup_integration):
@@ -379,6 +382,7 @@ async def test_sf35_removes_retired_entities_from_registry(hass, sf35, clock):
     retired = (
         ("sensor", f"{FEEDER}_food_remaining"),
         ("number", f"{FEEDER}_set_food_remaining"),
+        ("number", f"{FEEDER}_meal_call_play_count"),
         ("select", f"{FEEDER}_meal_call_sound"),
         ("switch", f"{FEEDER}_button_lockout"),
     )
@@ -395,7 +399,7 @@ async def test_sf35_removes_retired_entities_from_registry(hass, sf35, clock):
 
     ids = entity_ids(hass)
     assert "binary_sensor.feeder_low_food" in ids
-    assert "number.feeder_meal_call_play_count" in ids
+    assert "select.feeder_meal_call" in ids
 
 
 async def test_grams_per_portion_restore_refreshes_food_dispensed(

@@ -29,6 +29,7 @@ MEAL_CALL_OPTION_CUSTOM = "Custom Recording"
 ATTR_CHOOSEVOICE = "choosevoice"
 ATTR_CHILD = "child"  # button lockout (0=off, 1=on)
 SF_MAX_VOICE_PLAY_COUNT = 3  # SF35 choosevoice play count (0=mute, 1-3)
+SF_MEAL_CALL_OPTIONS = ("Mute", "1x", "2x", "3x")
 
 # SF35 lid control (capmode MSDD, capstatus 0/1) & hopper alert
 ATTR_BUCKETSTATUS = "bucketstatus"

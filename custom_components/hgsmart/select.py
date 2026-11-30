@@ -19,6 +19,7 @@ from .const import (
     LID_SPEED_SLOW,
     MEAL_CALL_OPTION_CUSTOM,
     MEAL_CALL_OPTION_DEFAULT,
+    SF_MEAL_CALL_OPTIONS,
 )
 from .coordinator import HGSmartConfigEntry, HGSmartDataUpdateCoordinator
 from .helpers import build_capmode, get_device_info, is_sf_model, parse_capmode
@@ -86,10 +87,14 @@ async def async_setup_entry(
         device_info = device_data["device_info"]
         attributes = device_data.get("attributes") or {}
 
-        # SF models use choosevoice as a 0-3 play count (handled in number.py)
+        # SF models use choosevoice as a Mute / 1x-3x play count selector
         if not is_sf_model(device_info):
             entities.append(
                 HGSmartMealCallSoundSelect(coordinator, api, device_id, device_info)
+            )
+        elif ATTR_CHOOSEVOICE in attributes:
+            entities.append(
+                HGSmartMealCallSelect(coordinator, api, device_id, device_info)
             )
 
         if ATTR_CAPMODE in attributes:
@@ -334,4 +339,77 @@ class HGSmartLidCloseSpeedSelect(_HGSmartLidSelectBase):
         new_raw = build_capmode(True, option, delay)
         await self._apply_capmode(
             new_raw, {"speed": option, "delay": delay}, "Failed to set lid close speed on device"
+        )
+
+
+class HGSmartMealCallSelect(CoordinatorEntity, SelectEntity):
+    """Select meal-call behavior on SF35 (Mute or 1x-3x play count)."""
+
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_options = list(SF_MEAL_CALL_OPTIONS)
+
+    def __init__(
+        self,
+        coordinator: HGSmartDataUpdateCoordinator,
+        api: HGSmartApiClient,
+        device_id: str,
+        device_info: dict[str, Any],
+    ) -> None:
+        """Initialize the SF35 meal call select."""
+        super().__init__(coordinator)
+        self.api = api
+        self.device_id = device_id
+        self._attr_unique_id = f"{device_id}_meal_call"
+        self._attr_name = f"{device_info['name']} Meal Call"
+        self._attr_device_info = get_device_info(device_id, device_info)
+
+    @property
+    def icon(self) -> str:
+        """Show a muted icon when set to Mute, otherwise a bullhorn."""
+        return "mdi:volume-off" if self.current_option == SF_MEAL_CALL_OPTIONS[0] else "mdi:bullhorn"
+
+    @property
+    def current_option(self) -> str | None:
+        """Return Mute or 1x-3x from device status / attributes."""
+        device_data = self.coordinator.data.get(self.device_id)
+        if not device_data:
+            return None
+        raw = _read_choosevoice_raw(device_data)
+        if raw is None:
+            return None
+        try:
+            idx = int(raw)
+        except ValueError:
+            return None
+        if 0 <= idx < len(SF_MEAL_CALL_OPTIONS):
+            return SF_MEAL_CALL_OPTIONS[idx]
+        return None
+
+    async def async_select_option(self, option: str) -> None:
+        """Set SF35 meal-call mute or play count."""
+        if option not in self._attr_options:
+            raise ValueError(f"Invalid option: {option}")
+        device_data = self.coordinator.data.get(self.device_id)
+        if not device_data:
+            raise HomeAssistantError("Device data not available")
+
+        count = SF_MEAL_CALL_OPTIONS.index(option)
+        attr_keys, info_keys = _snapshot_choosevoice_keys(device_data)
+        _apply_optimistic_choosevoice(device_data, str(count))
+        self.async_write_ha_state()
+
+        try:
+            if not await self.api.set_voice_play_count(self.device_id, count):
+                raise HomeAssistantError("Failed to update meal call setting on device")
+        except Exception:
+            _restore_choosevoice_keys(device_data, attr_keys, info_keys)
+            self.async_write_ha_state()
+            raise
+
+    @property
+    def available(self) -> bool:
+        """Return if entity is available."""
+        return (
+            self.coordinator.last_update_success
+            and self.device_id in self.coordinator.data
         )

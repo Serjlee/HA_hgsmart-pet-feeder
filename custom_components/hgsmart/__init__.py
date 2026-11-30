@@ -251,6 +251,7 @@ def _async_cleanup_retired_entities(
         retired: list[tuple[str, str]] = [
             ("sensor", f"{device_id}_food_remaining"),
             ("number", f"{device_id}_set_food_remaining"),
+            ("number", f"{device_id}_meal_call_play_count"),
             ("select", f"{device_id}_meal_call_sound"),
         ]
         attributes = device_data.get("attributes")

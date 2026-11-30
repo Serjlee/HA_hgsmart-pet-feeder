@@ -13,13 +13,11 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .api import HGSmartApiClient
 from .const import (
     ATTR_CAPMODE,
-    ATTR_CHOOSEVOICE,
     DEFAULT_GRAMS_PER_PORTION,
     LID_SPEED_FAST,
     MAX_PORTIONS,
     MIN_PORTIONS,
     SF_MAX_LID_CLOSE_DELAY,
-    SF_MAX_VOICE_PLAY_COUNT,
     SF_MIN_LID_CLOSE_DELAY,
 )
 from .coordinator import HGSmartConfigEntry, HGSmartDataUpdateCoordinator
@@ -78,12 +76,6 @@ async def async_setup_entry(
                     coordinator, api, device_id, device_info,
                     entry.runtime_data.lid_prefs,
                 )
-            )
-
-        # SF35 meal-call play count (0=mute, 1-3)
-        if is_sf_model(device_info) and ATTR_CHOOSEVOICE in attributes:
-            entities.append(
-                HGSmartMealCallPlayCountNumber(coordinator, api, device_id, device_info)
             )
 
         # Add schedule portions entities for each slot
@@ -399,76 +391,6 @@ class HGSmartLidCloseDelayNumber(CoordinatorEntity, NumberEntity):
             prefs.clear()
             prefs.update(old_prefs)
             self.coordinator.async_update_listeners()
-            raise
-
-    @property
-    def available(self) -> bool:
-        """Return if entity is available."""
-        return (
-            self.coordinator.last_update_success
-            and self.device_id in self.coordinator.data
-        )
-
-
-class HGSmartMealCallPlayCountNumber(CoordinatorEntity, NumberEntity):
-    """Number entity for SF35 meal-call play count (0=mute, 1-3)."""
-
-    _attr_entity_category = EntityCategory.CONFIG
-
-    def __init__(
-        self,
-        coordinator: HGSmartDataUpdateCoordinator,
-        api: HGSmartApiClient,
-        device_id: str,
-        device_info: dict[str, Any],
-    ) -> None:
-        """Initialize the number entity."""
-        super().__init__(coordinator)
-        self.api = api
-        self.device_id = device_id
-        self._attr_unique_id = f"{device_id}_meal_call_play_count"
-        self._attr_name = f"{device_info['name']} Meal Call Play Count"
-        self._attr_icon = "mdi:bullhorn"
-        self._attr_native_min_value = 0
-        self._attr_native_max_value = SF_MAX_VOICE_PLAY_COUNT
-        self._attr_native_step = 1
-        self._attr_mode = NumberMode.BOX
-        self._attr_device_info = get_device_info(device_id, device_info)
-
-    @property
-    def native_value(self) -> int | None:
-        """Return the current play count (0-3)."""
-        device_data = self.coordinator.data.get(self.device_id)
-        if not device_data:
-            return None
-        raw = (device_data.get("attributes") or {}).get(ATTR_CHOOSEVOICE)
-        if raw is None:
-            return None
-        try:
-            count = int(str(raw).strip())
-        except ValueError:
-            return None
-        return max(0, min(count, SF_MAX_VOICE_PLAY_COUNT))
-
-    async def async_set_native_value(self, value: float) -> None:
-        """Update meal-call play count on the device."""
-        device_data = self.coordinator.data.get(self.device_id)
-        if not device_data:
-            raise HomeAssistantError("Device data not available")
-        count = int(value)
-        attrs = device_data.setdefault("attributes", {})
-        old_val = attrs.get(ATTR_CHOOSEVOICE)
-        attrs[ATTR_CHOOSEVOICE] = str(count)
-        self.async_write_ha_state()
-        try:
-            if not await self.api.set_voice_play_count(self.device_id, count):
-                raise HomeAssistantError("Failed to set meal call play count on device")
-        except Exception:
-            if old_val is None:
-                attrs.pop(ATTR_CHOOSEVOICE, None)
-            else:
-                attrs[ATTR_CHOOSEVOICE] = old_val
-            self.async_write_ha_state()
             raise
 
     @property
