@@ -395,7 +395,7 @@ class HGSmartMealCallSelect(CoordinatorEntity, SelectEntity):
 
         count = SF_MEAL_CALL_OPTIONS.index(option)
         attr_keys, info_keys = _snapshot_choosevoice_keys(device_data)
-        _apply_optimistic_choosevoice(device_data, str(count))
+        _write_choosevoice_optimistic(device_data, str(count))
         self.async_write_ha_state()
 
         try:
