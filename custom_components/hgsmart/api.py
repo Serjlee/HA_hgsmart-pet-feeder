@@ -86,23 +86,17 @@ class HGSmartApiClient:
         method: str,
         url: str,
         *,
-        form: Callable[[], aiohttp.FormData] | None = None,
         timeout: float = 10,
         **kwargs: Any,
     ) -> dict[str, Any] | None:
-        """Execute an API request, refreshing the token once on a 401.
-
-        ``form`` builds a multipart body; aiohttp can send a FormData only once,
-        so it is rebuilt for the retry.
-        """
+        """Execute an API request, refreshing the token once on a 401."""
         session = self._ensure_session()
 
         async def send() -> dict[str, Any] | None:
             headers = self._get_headers()
-            if form is not None:
+            if isinstance(kwargs.get("data"), aiohttp.FormData):
                 # Let aiohttp set the multipart Content-Type with its boundary
                 del headers["Content-Type"]
-                kwargs["data"] = form()
             async with session.request(
                 method,
                 url,
@@ -316,13 +310,9 @@ class HGSmartApiClient:
                 "message_id": uuid.uuid1(node=0x8DD711617773, clock_seq=0x8697).hex,
             }
         )
-
-        def build_form() -> aiohttp.FormData:
-            form = aiohttp.FormData()
-            form.add_field("command", command, content_type="application/json")
-            return form
-
-        return await self._request("PUT", url, form=build_form) is not None
+        form = aiohttp.FormData()
+        form.add_field("command", command, content_type="application/json")
+        return await self._request("PUT", url, data=form) is not None
 
     async def set_meal_call_sound_mode(
         self, device_id: str, custom_recording: bool
@@ -351,13 +341,9 @@ class HGSmartApiClient:
     ) -> str | None:
         """Upload a feeder-compatible WAV and return its platform URL."""
         url = f"{BASE_URL}/app/device/uploadVoiceFile"
-
-        def build_form() -> aiohttp.FormData:
-            form = aiohttp.FormData()
-            form.add_field("voiceFile", audio, filename=filename, content_type="audio/wav")
-            return form
-
-        data = await self._request("POST", url, form=build_form, timeout=30)
+        form = aiohttp.FormData()
+        form.add_field("voiceFile", audio, filename=filename, content_type="audio/wav")
+        data = await self._request("POST", url, data=form, timeout=30)
         if data is None:
             return None
 
