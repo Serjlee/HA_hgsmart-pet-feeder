@@ -79,3 +79,8 @@ async def test_sound_services_reject_models_other_than_s30d(
             DOMAIN, "mute_meal_call", {"device_id": device_ids}, blocking=True
         )
     cloud.api.upload_voice_file.assert_not_awaited()
+
+
+async def test_setup_does_not_load_the_sound_dependencies(hass, setup_integration):
+    await setup_integration()
+    assert "ffmpeg" not in hass.config.components

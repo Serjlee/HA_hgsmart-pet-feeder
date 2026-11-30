@@ -7,9 +7,6 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from homeassistant.components.ffmpeg import get_ffmpeg_manager
-from homeassistant.components.media_player import async_process_play_media_url
-from homeassistant.components.media_source import async_resolve_media
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_USERNAME, Platform
 from homeassistant.core import HomeAssistant, ServiceCall
@@ -20,6 +17,7 @@ from homeassistant.exceptions import (
 )
 from homeassistant.helpers import config_validation as cv, device_registry as dr
 from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.setup import async_setup_component
 import voluptuous as vol
 
 from .api import HGSmartApiClient, HGSmartConnectionError
@@ -194,6 +192,15 @@ async def _async_prepare_sound(
     volume_percent: float,
 ) -> bytes:
     """Resolve a media selector value and convert it to feeder WAV bytes."""
+    # Loaded on first use so feeders that never upload a sound don't pay for it.
+    from homeassistant.components.ffmpeg import get_ffmpeg_manager
+    from homeassistant.components.media_player import async_process_play_media_url
+    from homeassistant.components.media_source import async_resolve_media
+
+    for component in ("ffmpeg", "media_source"):
+        if not await async_setup_component(hass, component, {}):
+            raise HGSmartAudioError(f"Home Assistant could not load {component}")
+
     if not isinstance(media, dict):
         raise HGSmartAudioError("Select an audio file from Home Assistant media")
     media_content_id = media.get("media_content_id")
