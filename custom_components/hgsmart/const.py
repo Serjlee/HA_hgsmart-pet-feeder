@@ -30,7 +30,8 @@ ATTR_CHOOSEVOICE = "choosevoice"
 ATTR_CHILD = "child"  # button lockout (0=off, 1=on)
 SF_MAX_VOICE_PLAY_COUNT = 3  # SF35 choosevoice play count (0=mute, 1-3)
 
-# SF35 lid control (capmode MSDD, capstatus 0/1)
+# SF35 lid control (capmode MSDD, capstatus 0/1) & hopper alert
+ATTR_BUCKETSTATUS = "bucketstatus"
 ATTR_CAPMODE = "capmode"
 ATTR_CAPSTATUS = "capstatus"
 SF_MIN_LID_CLOSE_DELAY = 1

@@ -7,10 +7,14 @@ from homeassistant.const import ATTR_ENTITY_ID, STATE_OFF, STATE_ON, STATE_UNAVA
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 
-from custom_components.hgsmart.const import MEAL_CALL_OPTION_CUSTOM, MEAL_CALL_OPTION_DEFAULT
+from custom_components.hgsmart.const import (
+    DOMAIN,
+    MEAL_CALL_OPTION_CUSTOM,
+    MEAL_CALL_OPTION_DEFAULT,
+)
 from custom_components.hgsmart.helpers import build_plan_value
 
-from .common import ENTRY_ID, FEEDER, poll
+from .common import ENTRY_ID, FEEDER, add_entry, poll
 
 NOW = datetime(2026, 11, 23, 12, 0, tzinfo=timezone.utc)  # Monday, CET (+1)
 
@@ -47,6 +51,7 @@ def sf35(cloud):
     cloud.attributes[FEEDER] = {
         "plan0": build_plan_value(18, 30, 12, 0, True, "_1010100"),
         "batinfo": "21085",
+        "bucketstatus": "0",
         "capstatus": "1",
         "capmode": "1101",
         "choosevoice": "1",
@@ -118,6 +123,7 @@ async def test_s30d_states(hass, cloud, clock, setup_integration):
     ids = entity_ids(hass)
     assert "time.feeder_schedule_6_time" in ids
     assert "time.feeder_schedule_7_time" not in ids
+    assert "binary_sensor.feeder_low_food" not in ids
     assert not any("lid" in i or "battery_charging" in i or "last_" in i for i in ids)
 
 
@@ -127,6 +133,9 @@ async def test_sf35_states(hass, sf35, clock, setup_integration):
     assert state(hass, "binary_sensor.feeder_battery_backup") == STATE_ON
     assert state(hass, "binary_sensor.feeder_battery_charging") == STATE_ON
     assert state(hass, "binary_sensor.feeder_lid") == STATE_ON
+    low_food = hass.states.get("binary_sensor.feeder_low_food")
+    assert low_food.state == STATE_OFF
+    assert low_food.attributes["device_class"] == "problem"
     # SF-series report their single bowl as type "0" and average meal duration
     assert state(hass, "sensor.feeder_eating_count") == "2"
     assert state(hass, "sensor.feeder_eating_duration") == "40"
@@ -328,3 +337,45 @@ async def test_grams_per_portion_updates_food_dispensed(hass, sf35, clock, setup
     await setup_integration()
     await call(hass, "number", "set_value", "number.feeder_grams_per_portion", value=8.5)
     assert float(state(hass, "sensor.feeder_today_s_food_dispensed")) == 59.5
+
+
+async def test_sf35_low_food_alert_and_unknown_value(hass, sf35, clock, setup_integration):
+    coordinator = await setup_integration()
+    assert state(hass, "binary_sensor.feeder_low_food") == STATE_OFF
+
+    sf35.attributes[FEEDER]["bucketstatus"] = "1"
+    await poll(hass, coordinator)
+    assert state(hass, "binary_sensor.feeder_low_food") == STATE_ON
+
+    sf35.attributes[FEEDER]["bucketstatus"] = "0"
+    await poll(hass, coordinator)
+    assert state(hass, "binary_sensor.feeder_low_food") == STATE_OFF
+
+    sf35.attributes[FEEDER]["bucketstatus"] = "9"
+    await poll(hass, coordinator)
+    assert state(hass, "binary_sensor.feeder_low_food") == STATE_UNAVAILABLE
+
+
+async def test_sf35_removes_retired_entities_from_registry(hass, sf35, clock):
+    entry = add_entry(hass)
+    ent_reg = er.async_get(hass)
+    retired = (
+        ("sensor", f"{FEEDER}_food_remaining"),
+        ("number", f"{FEEDER}_set_food_remaining"),
+        ("select", f"{FEEDER}_meal_call_sound"),
+        ("switch", f"{FEEDER}_button_lockout"),
+    )
+    for platform_domain, unique_id in retired:
+        ent_reg.async_get_or_create(
+            platform_domain, DOMAIN, unique_id, config_entry=entry
+        )
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    for platform_domain, unique_id in retired:
+        assert ent_reg.async_get_entity_id(platform_domain, DOMAIN, unique_id) is None
+
+    ids = entity_ids(hass)
+    assert "binary_sensor.feeder_low_food" in ids
+    assert "number.feeder_meal_call_play_count" in ids
