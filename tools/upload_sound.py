@@ -166,9 +166,7 @@ async def _prepare_audio(
         target,
         volume_percent=volume_percent,
     )
-    source_data = target.read_bytes()
-    audio_module.inspect_wav(source_data)
-    return source_data
+    return target.read_bytes()
 
 
 async def _run(args: argparse.Namespace) -> None:
@@ -212,12 +210,7 @@ async def _run(args: argparse.Namespace) -> None:
                     args.volume,
                 )
                 displayed_volume = args.volume
-            wav_format = audio_module.inspect_wav(audio)
-            print(
-                f"audio=ok bytes={len(audio)} rate={wav_format.sample_rate} "
-                f"channels={wav_format.channels} bits={wav_format.bits_per_sample} "
-                f"volume={displayed_volume:g}%"
-            )
+            print(f"audio=ok bytes={len(audio)} volume={displayed_volume:g}%")
 
             voice_url = await client.upload_voice_file(audio)
             if not voice_url:

@@ -27,7 +27,6 @@ from .audio import (
     HGSmartAudioError,
     async_convert_audio,
     async_send_audio,
-    inspect_wav,
     parse_endpoint,
 )
 from .const import (
@@ -220,9 +219,7 @@ async def _async_prepare_sound(
         output_path,
         volume_percent=volume_percent,
     )
-    audio = await hass.async_add_executor_job(output_path.read_bytes)
-    inspect_wav(audio)
-    return audio
+    return await hass.async_add_executor_job(output_path.read_bytes)
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:

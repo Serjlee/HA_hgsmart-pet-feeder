@@ -54,8 +54,7 @@ The Flutter AOT snapshot was inspected with
 9. Select the custom recording with `choosevoice=1`.
 
 The resulting file is RIFF/WAVE, signed little-endian PCM (`WAVE_FORMAT_PCM`,
-format tag 1), mono, 22050 Hz, 16 bits per sample. The integration rejects files
-larger than 512 KiB as a defensive ceiling.
+format tag 1), mono, 22050 Hz, 16 bits per sample.
 
 ## Silent meal call
 
@@ -94,7 +93,7 @@ The earlier implementation incorrectly associated that command with meal-call
 uploads. Separately, omitting the `DSY-AUDIO` terminator can leave the feeder
 waiting in transfer mode.
 
-Automated tests cover WAV validation, endpoint parsing, FFmpeg command
+Automated tests cover endpoint parsing, FFmpeg command
 construction, transfer-mode controls, exact framed TCP transfer, and mandatory
 acknowledgement. Two earlier S30D experiments are not playback validations: the
 first omitted the terminator, and the second used the wrong A-law format even

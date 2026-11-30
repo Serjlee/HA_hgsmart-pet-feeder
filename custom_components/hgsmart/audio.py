@@ -3,24 +3,18 @@
 from __future__ import annotations
 
 import asyncio
-import struct
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
 from pathlib import Path
 
 # The app UI limits recordings to ten seconds. Add a short silence outside that
 # useful-audio limit to avoid the speaker's fade-in and fade-out affecting it.
-# A captured S30D transfer was 494,670 bytes (11.22 seconds including the app
-# recorder's padding), so a 512 KiB hard ceiling still covers our 10.5 seconds.
 AUDIO_MAX_DURATION = 10
 AUDIO_SILENCE_PADDING_DURATION = 0.25
 AUDIO_SILENCE_PADDING_MILLISECONDS = 250
 AUDIO_MAX_OUTPUT_DURATION = (
     AUDIO_MAX_DURATION + (2 * AUDIO_SILENCE_PADDING_DURATION)
 )
-AUDIO_MAX_FILE_SIZE = 524_288
 AUDIO_SAMPLE_RATE = 22_050
-AUDIO_FORMAT_PCM = 1
 AUDIO_VOLUME_DEFAULT = 100.0
 AUDIO_VOLUME_MIN = 0.0
 AUDIO_VOLUME_MAX = 200.0
@@ -45,19 +39,6 @@ SILENT_WAV = (
 
 class HGSmartAudioError(Exception):
     """Raised when a custom feeder sound cannot be prepared or transferred."""
-
-
-@dataclass(frozen=True)
-class WavFormat:
-    """Relevant fields from a WAV fmt chunk."""
-
-    audio_format: int
-    channels: int
-    sample_rate: int
-    byte_rate: int
-    block_align: int
-    bits_per_sample: int
-    data_size: int
 
 
 def build_ffmpeg_command(
@@ -158,52 +139,6 @@ async def async_convert_audio(
         raise HGSmartAudioError(f"Audio conversion failed: {message}")
 
 
-def inspect_wav(data: bytes) -> WavFormat:
-    """Parse enough of a RIFF/WAVE file to validate feeder compatibility."""
-    if len(data) < 12 or data[:4] != b"RIFF" or data[8:12] != b"WAVE":
-        raise HGSmartAudioError("Converted audio is not a RIFF/WAVE file")
-
-    fmt: tuple[int, int, int, int, int, int] | None = None
-    data_size: int | None = None
-    offset = 12
-    while offset + 8 <= len(data):
-        chunk_id = data[offset : offset + 4]
-        chunk_size = struct.unpack_from("<I", data, offset + 4)[0]
-        chunk_start = offset + 8
-        chunk_end = chunk_start + chunk_size
-        if chunk_end > len(data):
-            raise HGSmartAudioError("Converted WAV contains a truncated chunk")
-
-        if chunk_id == b"fmt " and chunk_size >= 16:
-            fmt = struct.unpack_from("<HHIIHH", data, chunk_start)
-        elif chunk_id == b"data":
-            data_size = chunk_size
-
-        offset = chunk_end + (chunk_size & 1)
-
-    if fmt is None or data_size is None:
-        raise HGSmartAudioError("Converted WAV is missing its fmt or data chunk")
-
-    result = WavFormat(*fmt, data_size)
-    if result.audio_format != AUDIO_FORMAT_PCM:
-        raise HGSmartAudioError(
-            f"Converted WAV codec is {result.audio_format}, expected PCM"
-        )
-    if result.channels != 1 or result.sample_rate != AUDIO_SAMPLE_RATE:
-        raise HGSmartAudioError("Converted WAV must be mono at 22050 Hz")
-    if result.bits_per_sample != 16:
-        raise HGSmartAudioError("Converted PCM WAV must use 16-bit samples")
-    if result.block_align != 2 or result.byte_rate != 44_100:
-        raise HGSmartAudioError("Converted PCM WAV has inconsistent stream rates")
-    if len(data) > AUDIO_MAX_FILE_SIZE:
-        raise HGSmartAudioError(
-            f"Converted WAV is {len(data)} bytes; maximum is {AUDIO_MAX_FILE_SIZE}"
-        )
-    if result.data_size == 0:
-        raise HGSmartAudioError("Converted WAV contains no audio data")
-    return result
-
-
 def parse_endpoint(value: str) -> tuple[str, int]:
     """Split the feeder's "host" or "host:port" address; the port defaults to 3333."""
     host, _, port_text = value.strip().partition(":")
@@ -230,7 +165,6 @@ async def async_send_audio(
     finalize_transfer: Callable[[], Awaitable[bool]] | None = None,
 ) -> None:
     """Send a framed WAV and wait for the feeder's completion response."""
-    inspect_wav(audio)
     host, port = parse_endpoint(endpoint)
     payload = audio + AUDIO_TRANSFER_END_MARKER
     transfer_error: BaseException | None = None

@@ -1,47 +1,12 @@
 """Test audio conversion, payload validation and the local transfer."""
 
 import asyncio
-import struct
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from custom_components.hgsmart import audio
-
-
-def pcm_wav(payload: bytes = b"\x00\x00" * 128) -> bytes:
-    """Build a minimal PCM 16-bit/22050 Hz WAV fixture."""
-    fmt = struct.pack("<HHIIHH", 1, 1, 22_050, 44_100, 2, 16)
-    body = b"fmt " + struct.pack("<I", len(fmt)) + fmt
-    body += b"data" + struct.pack("<I", len(payload)) + payload
-    return b"RIFF" + struct.pack("<I", len(body) + 4) + b"WAVE" + body
-
-
-def test_silent_wav_is_the_shortest_supported_sample():
-    value = audio.SILENT_WAV
-    assert len(value) == 46
-    assert audio.inspect_wav(value).data_size == 2
-    assert value[-2:] == b"\x00\x00"
-
-
-def test_inspect_valid_pcm_wav():
-    result = audio.inspect_wav(pcm_wav())
-    assert (result.audio_format, result.channels, result.sample_rate) == (1, 1, 22_050)
-    assert (result.block_align, result.bits_per_sample, result.data_size) == (2, 16, 256)
-
-
-def test_rejects_alaw_wav():
-    value = bytearray(pcm_wav())
-    struct.pack_into("<H", value, 20, 6)
-    with pytest.raises(audio.HGSmartAudioError, match="expected PCM"):
-        audio.inspect_wav(bytes(value))
-
-
-def test_rejects_oversized_wav():
-    value = pcm_wav(b"\x00" * audio.AUDIO_MAX_FILE_SIZE)
-    with pytest.raises(audio.HGSmartAudioError, match="maximum"):
-        audio.inspect_wav(value)
 
 
 @pytest.mark.parametrize(
@@ -114,7 +79,7 @@ def test_rejects_invalid_volume_percentage():
 
 
 async def test_sends_framed_wav_and_waits_for_ack(socket_enabled):
-    wav = pcm_wav(b"\x01\x02\x03\x04" * 400)
+    wav = b"RIFF" + bytes(range(256)) * 6
     expected = wav + audio.AUDIO_TRANSFER_END_MARKER
     received = asyncio.get_running_loop().create_future()
     finalize_transfer = AsyncMock(return_value=True)
@@ -141,7 +106,7 @@ async def test_sends_framed_wav_and_waits_for_ack(socket_enabled):
 
 
 async def test_rejects_transfer_without_ack(socket_enabled):
-    wav = pcm_wav()
+    wav = audio.SILENT_WAV
     finalize_transfer = AsyncMock(return_value=True)
 
     async def receive(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
@@ -168,7 +133,7 @@ async def test_closes_transfer_mode_when_connection_fails(monkeypatch):
 
     with pytest.raises(audio.HGSmartAudioError, match="Could not connect"):
         await audio.async_send_audio(
-            "127.0.0.1", pcm_wav(), finalize_transfer=finalize_transfer
+            "127.0.0.1", audio.SILENT_WAV, finalize_transfer=finalize_transfer
         )
 
     finalize_transfer.assert_awaited_once_with()
@@ -184,7 +149,7 @@ async def test_closes_transfer_mode_when_socket_write_stalls(monkeypatch):
 
     with pytest.raises(audio.HGSmartAudioError, match="Sending audio.*timed out"):
         await audio.async_send_audio(
-            "127.0.0.1", pcm_wav(), send_timeout=0.01,
+            "127.0.0.1", audio.SILENT_WAV, send_timeout=0.01,
             finalize_transfer=finalize_transfer,
         )
 
