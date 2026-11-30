@@ -16,6 +16,7 @@ from homeassistant.exceptions import (
     HomeAssistantError,
 )
 from homeassistant.helpers import config_validation as cv, device_registry as dr
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.setup import async_setup_component
 import voluptuous as vol
@@ -245,6 +246,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         locale=api_locale_from_hass(hass),
         timezone=api_timezone_from_hass(hass),
         on_token_refresh=persist_refresh_token,
+        session=async_get_clientsession(hass),
     )
 
     # Authenticate
@@ -253,10 +255,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     except HGSmartConnectionError as err:
         # API down or returning error pages: let HA retry setup later
         # instead of asking the user to log in again
-        await api.close()
         raise ConfigEntryNotReady(f"HGSmart API unavailable: {err}") from err
     if not authenticated:
-        await api.close()
         raise ConfigEntryAuthFailed("Refresh token expired or invalid, please reauthenticate")
 
     update_interval = entry.options.get(
@@ -542,8 +542,6 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         entry_data = hass.data[DOMAIN].pop(entry.entry_id)
         if entry_data["coordinator"].schedule_offsets is not None:
             await entry_data["coordinator"].schedule_offsets.async_stop()
-        # Close API client session
-        await entry_data["api"].close()
 
     return unload_ok
 

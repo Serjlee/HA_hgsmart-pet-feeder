@@ -586,7 +586,7 @@ async def test_setup_finishes_while_correction_waits_for_cloud(
         resume.set()
         assert await asyncio.wait_for(unload, 5)
         cloud.api.set_schedule.assert_not_awaited()
-        cloud.api.close.assert_awaited_once()
+        cloud.api.close.assert_not_awaited()
     finally:
         resume.set()
 

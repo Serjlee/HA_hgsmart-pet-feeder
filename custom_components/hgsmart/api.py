@@ -34,6 +34,7 @@ class HGSmartApiClient:
         locale: str = "en-US",
         timezone: str = "UTC",
         on_token_refresh: Callable[[str], None] | None = None,
+        session: aiohttp.ClientSession | None = None,
     ) -> None:
         """Initialize the API client.
 
@@ -45,6 +46,8 @@ class HGSmartApiClient:
             timezone: Timezone string (affects timestamps from api)
             on_token_refresh: Called with the new refresh token whenever the
                 API issues one, so it can be persisted
+            session: Shared session to use (Home Assistant's); without one
+                the client opens its own and closes it in close()
         """
         self.username = username
         self.password = password
@@ -53,17 +56,18 @@ class HGSmartApiClient:
         self.access_token: str | None = None
         self.refresh_token: str | None = refresh_token
         self._on_token_refresh = on_token_refresh
-        self._session: aiohttp.ClientSession | None = None
+        self._session = session
+        self._owns_session = session is None
 
     def _ensure_session(self) -> aiohttp.ClientSession:
-        """Ensure a session exists and return it."""
-        if self._session is None or self._session.closed:
+        """Return the shared session, or open the client's own."""
+        if self._owns_session and (self._session is None or self._session.closed):
             self._session = aiohttp.ClientSession()
         return self._session
 
     async def close(self) -> None:
-        """Close the aiohttp session."""
-        if self._session and not self._session.closed:
+        """Close the client's own session; a shared one is left alone."""
+        if self._owns_session and self._session and not self._session.closed:
             await self._session.close()
 
     def _get_headers(self, use_token: bool = True) -> dict[str, str]:

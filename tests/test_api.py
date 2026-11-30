@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
+import aiohttp
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
@@ -318,6 +319,17 @@ async def test_session_is_reopened_after_close(cloud, client):
     await client.get_devices()
     assert cloud.paths() == ["GET /app/device/list"] * 2
 
+
+
+async def test_shared_session_is_used_and_left_open(cloud):
+    async with aiohttp.ClientSession() as session:
+        client = HGSmartApiClient("user@example.com", session=session)
+        client.access_token = "access-1"
+        await client.get_devices()
+        await client.close()
+        assert not session.closed
+        await client.get_devices()
+    assert cloud.paths() == ["GET /app/device/list"] * 2
 
 # --- commands ----------------------------------------------------------------
 

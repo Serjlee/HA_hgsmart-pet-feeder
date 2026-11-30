@@ -8,6 +8,7 @@ from homeassistant import config_entries
 from homeassistant.config_entries import ConfigFlowResult
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.data_entry_flow import AbortFlow
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import HGSmartApiClient
 from .const import (
@@ -60,7 +61,9 @@ class HGSmartConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             username = user_input[CONF_USERNAME]
             password = user_input[CONF_PASSWORD]
 
-            api = HGSmartApiClient(username, password)
+            api = HGSmartApiClient(
+                username, password, session=async_get_clientsession(self.hass)
+            )
 
             try:
                 if await api.login():
@@ -102,8 +105,6 @@ class HGSmartConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             except Exception:  # pylint: disable=broad-except
                 _LOGGER.exception("Unexpected exception during login")
                 errors["base"] = "unknown"
-            finally:
-                await api.close()
 
         return self.async_show_form(
             step_id="user",
@@ -143,7 +144,9 @@ class HGSmartConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             password = user_input[CONF_PASSWORD]
 
-            api = HGSmartApiClient(username, password)
+            api = HGSmartApiClient(
+                username, password, session=async_get_clientsession(self.hass)
+            )
             try:
                 if await api.login():
                     devices = await api.get_devices()
@@ -168,8 +171,6 @@ class HGSmartConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             except Exception:  # pylint: disable=broad-except
                 _LOGGER.exception("Unexpected exception during reauth")
                 errors["base"] = "unknown"
-            finally:
-                await api.close()
 
         return self.async_show_form(
             step_id="reauth_confirm",
