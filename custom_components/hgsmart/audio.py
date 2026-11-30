@@ -24,7 +24,6 @@ AUDIO_FORMAT_PCM = 1
 AUDIO_VOLUME_DEFAULT = 100.0
 AUDIO_VOLUME_MIN = 0.0
 AUDIO_VOLUME_MAX = 200.0
-AUDIO_TCP_PORT = 3_333
 AUDIO_CHUNK_SIZE = 4_096
 AUDIO_CHUNK_DELAY = 0.05
 AUDIO_CONNECT_TIMEOUT = 20.0
@@ -59,37 +58,6 @@ class WavFormat:
     block_align: int
     bits_per_sample: int
     data_size: int
-
-
-def find_local_endpoint(device_data: object) -> str | None:
-    """Find a LAN endpoint exposed by different HGSmart firmware variants."""
-    endpoint_keys = {
-        "audioaddress",
-        "audiohost",
-        "deviceip",
-        "host",
-        "ip",
-        "ipaddress",
-        "localip",
-    }
-
-    if isinstance(device_data, dict):
-        for key, child in device_data.items():
-            normalized = str(key).replace("_", "").lower()
-            if normalized in endpoint_keys and isinstance(child, str):
-                candidate = child.strip()
-                if candidate:
-                    return candidate
-        for child in device_data.values():
-            found = find_local_endpoint(child)
-            if found:
-                return found
-    elif isinstance(device_data, list):
-        for child in device_data:
-            found = find_local_endpoint(child)
-            if found:
-                return found
-    return None
 
 
 def build_ffmpeg_command(
@@ -236,33 +204,13 @@ def inspect_wav(data: bytes) -> WavFormat:
     return result
 
 
-def parse_endpoint(value: str, default_port: int = AUDIO_TCP_PORT) -> tuple[str, int]:
-    """Parse a hostname or host:port endpoint, including bracketed IPv6."""
-    endpoint = value.strip()
-    if not endpoint:
-        raise HGSmartAudioError("The feeder's local address is empty")
-
-    if endpoint.startswith("["):
-        closing = endpoint.find("]")
-        if closing == -1:
-            raise HGSmartAudioError(f"Invalid feeder address: {value}")
-        host = endpoint[1:closing]
-        suffix = endpoint[closing + 1 :]
-        if suffix and not suffix.startswith(":"):
-            raise HGSmartAudioError(f"Invalid feeder address: {value}")
-        port_text = suffix[1:] if suffix else ""
-    elif endpoint.count(":") == 1:
-        host, port_text = endpoint.rsplit(":", 1)
-    else:
-        host, port_text = endpoint, ""
-
-    host = host.strip()
+def parse_endpoint(value: str) -> tuple[str, int]:
+    """Split the feeder's "host" or "host:port" address; the port defaults to 3333."""
+    host, _, port_text = value.strip().partition(":")
     if not host:
         raise HGSmartAudioError(f"Invalid feeder address: {value}")
-    if not port_text:
-        return host, default_port
     try:
-        port = int(port_text)
+        port = int(port_text) if port_text else 3333
     except ValueError as err:
         raise HGSmartAudioError(f"Invalid feeder port: {port_text}") from err
     if not 1 <= port <= 65_535:

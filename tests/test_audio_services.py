@@ -16,8 +16,8 @@ async def test_mute_service_activates_confirmed_transfers_and_refreshes_once(
     hass, cloud, setup_integration, monkeypatch, confirmed
 ):
     endpoints = {FEEDER: "127.0.0.1", "second": "127.0.0.2"}
-    cloud.attributes[FEEDER]["localIp"] = endpoints[FEEDER]
-    cloud.add_device("second", "S30D", localIp=endpoints["second"])
+    cloud.attributes[FEEDER]["ip"] = endpoints[FEEDER]
+    cloud.add_device("second", "S30D", ip=endpoints["second"])
     api = cloud.api
     api.upload_voice_file.return_value = "https://example.invalid/custom_voice.wav"
     api.set_custom_voice_url.return_value = True
@@ -65,8 +65,8 @@ async def test_mute_service_activates_confirmed_transfers_and_refreshes_once(
 async def test_sound_services_reject_models_other_than_s30d(
     hass, cloud, setup_integration
 ):
-    cloud.attributes[FEEDER]["localIp"] = "127.0.0.1"
-    cloud.add_device("s25", "S25D", localIp="127.0.0.2")
+    cloud.attributes[FEEDER]["ip"] = "127.0.0.1"
+    cloud.add_device("s25", "S25D", ip="127.0.0.2")
     await setup_integration()
 
     registry = dr.async_get(hass)

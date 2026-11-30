@@ -71,11 +71,9 @@ listening check at the feeder speaker found no audible output.
 ## Local endpoint
 
 `DSY-AUDIO` is the required end marker for the TCP audio payload, not a LAN
-discovery message. The current integration locates the TCP endpoint as follows:
-
-1. looks for common IP fields (`ip`, `localIp`, `deviceIp`, `ipAddress`,
-   `audioHost`, or `audioAddress`) in the device and attribute responses; then
-2. uses the optional `host` action field when the firmware does not expose one.
+discovery message. The feeder publishes its TCP endpoint as the `ip` device
+attribute, already including the port (for example `"ip":"192.168.1.42:3333"`).
+The optional `host` action field overrides it.
 
 The action must run while Home Assistant and the feeder are reachable on the
 same LAN. `host` accepts an address with an optional port, such as

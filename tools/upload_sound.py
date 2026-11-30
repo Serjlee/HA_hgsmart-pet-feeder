@@ -193,9 +193,7 @@ async def _run(args: argparse.Namespace) -> None:
         )
 
         attributes = await client.get_device_attributes(device_id) or {}
-        endpoint = args.host or audio_module.find_local_endpoint(
-            {"device_info": device, "attributes": attributes}
-        )
+        endpoint = args.host or attributes.get("ip")
         if not endpoint:
             raise RuntimeError("No feeder LAN address was found; pass --host")
         audio_module.parse_endpoint(endpoint)

@@ -49,7 +49,6 @@ def test_rejects_oversized_wav():
     [
         ("192.168.1.42", ("192.168.1.42", 3333)),
         ("feeder.local:4444", ("feeder.local", 4444)),
-        ("[fe80::1]:3333", ("fe80::1", 3333)),
     ],
 )
 def test_parse_endpoint(endpoint, expected):
@@ -59,14 +58,6 @@ def test_parse_endpoint(endpoint, expected):
 def test_rejects_invalid_port():
     with pytest.raises(audio.HGSmartAudioError, match="Invalid feeder port"):
         audio.parse_endpoint("192.168.1.42:70000")
-
-
-def test_finds_nested_firmware_ip():
-    device = {
-        "device_info": {"name": "Feeder"},
-        "attributes": {"network": {"localIp": "192.168.1.42:3333"}},
-    }
-    assert audio.find_local_endpoint(device) == "192.168.1.42:3333"
 
 
 def test_ffmpeg_command_matches_captured_s30d_format():

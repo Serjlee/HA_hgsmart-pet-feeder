@@ -27,7 +27,6 @@ from .audio import (
     HGSmartAudioError,
     async_convert_audio,
     async_send_audio,
-    find_local_endpoint,
     inspect_wav,
     parse_endpoint,
 )
@@ -162,7 +161,7 @@ def _resolve_audio_devices(
         endpoint = (
             endpoint_override.strip()
             if isinstance(endpoint_override, str) and endpoint_override.strip()
-            else find_local_endpoint(device_data)
+            else device_data["attributes"].get("ip")
         )
         if not endpoint:
             raise HomeAssistantError(
