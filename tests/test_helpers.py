@@ -5,7 +5,9 @@ from datetime import datetime, timezone
 import pytest
 
 from custom_components.hgsmart.helpers import (
+    build_capmode,
     build_plan_value,
+    get_max_manual_portions,
     get_max_schedule_portions,
     get_schedule_slot_count,
     has_weekday_mask,
@@ -17,9 +19,11 @@ from custom_components.hgsmart.helpers import (
     mask_to_local_days,
     parse_auto_feed_frame,
     parse_batinfo,
+    parse_capmode,
     parse_eattime,
     parse_manual_feed_frame,
     parse_plan_value,
+    parse_today_dispensed,
     read_child_lock_raw,
     shift_weekday_mask,
     utc_day_offset,
@@ -196,20 +200,21 @@ def test_get_schedule_slot_count(type_, attributes, expected):
 
 
 @pytest.mark.parametrize(
-    ("type_", "supported", "sf", "max_portions"),
+    ("type_", "supported", "sf", "max_schedule", "max_manual"),
     [
-        ("S25D", True, False, 9),
-        ("S30", True, False, 9),
-        ("SF35", False, True, 24),
-        ("sf35", False, True, 24),
-        ("SW28", False, False, 9),
+        ("S25D", True, False, 9, 9),
+        ("S30", True, False, 9, 9),
+        ("SF35", True, True, 24, 6),
+        ("sf35", True, True, 24, 6),
+        ("SW28", False, False, 9, 9),
     ],
 )
-def test_model_capabilities(type_, supported, sf, max_portions):
+def test_model_capabilities(type_, supported, sf, max_schedule, max_manual):
     info = {"type": type_}
     assert is_supported_model(info) is supported
     assert is_sf_model(info) is sf
-    assert get_max_schedule_portions(info) == max_portions
+    assert get_max_schedule_portions(info) == max_schedule
+    assert get_max_manual_portions(info) == max_manual
 
 
 @pytest.mark.parametrize(
@@ -231,3 +236,51 @@ def test_is_plan_attribute(key, expected):
 def test_child_lock(device_data, raw, active):
     assert read_child_lock_raw(device_data) == raw
     assert is_child_lock_active(raw) is active
+
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("0000", {"recognition": False, "mode": "Always Open", "speed": None, "delay": 0}),
+        ("1101", {"recognition": True, "mode": "Recognition Mode", "speed": "Fast", "delay": 1}),
+        ("1205", {"recognition": True, "mode": "Recognition Mode", "speed": "Normal", "delay": 5}),
+        ("1315", {"recognition": True, "mode": "Recognition Mode", "speed": "Slow", "delay": 15}),
+    ],
+)
+def test_parse_capmode(raw, expected):
+    assert parse_capmode(raw) == expected
+
+
+@pytest.mark.parametrize("raw", [None, "", "110", "11011", "2101", "1401", "1100", "0001", "11x1"])
+def test_parse_capmode_rejects(raw):
+    assert parse_capmode(raw) is None
+
+
+def test_build_capmode():
+    assert build_capmode(False) == "0000"
+    assert build_capmode(True, "Fast", 1) == "1101"
+    assert build_capmode(True, "Normal", 5) == "1205"
+    assert build_capmode(True, "Slow", 15) == "1315"
+    with pytest.raises(ValueError):
+        build_capmode(True, "Turbo", 1)
+    with pytest.raises(ValueError):
+        build_capmode(True, "Fast", 16)
+
+
+def test_parse_today_dispensed():
+    events = [
+        {"createTime": "2026-11-30 14:00:00", "eventDesc": "Henry ate for 01m 48s.", "event": "1_51"},
+        {"createTime": "2026-11-30 12:30:00", "eventDesc": "Manual feeding of 3 portion(s).", "event": "1_2"},
+        {"createTime": "2026-11-30 06:00:35", "eventDesc": "Scheduled distribution of 5 portion(s).", "event": "1_1"},
+        {"createTime": "2026-11-30 04:00:00", "eventDesc": "Distribuzione programmata 2", "event": "1_1"},
+    ]
+    assert parse_today_dispensed(events) == {
+        "total_portions": 10,
+        "scheduled_portions": 7,
+        "manual_portions": 3,
+        "feed_count": 3,
+        "last_feed_time": "2026-11-30 12:30:00",
+        "last_feed_portions": 3,
+    }
+    assert parse_today_dispensed(None)["total_portions"] == 0

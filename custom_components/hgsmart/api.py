@@ -10,7 +10,17 @@ from typing import Any
 
 import aiohttp
 
-from .const import BASE_URL, CLIENT_ID, CLIENT_SECRET, MAX_PORTIONS, MIN_PORTIONS
+from .const import (
+    ATTR_CAPMODE,
+    ATTR_CAPSTATUS,
+    ATTR_CHOOSEVOICE,
+    BASE_URL,
+    CLIENT_ID,
+    CLIENT_SECRET,
+    MAX_PORTIONS,
+    MIN_PORTIONS,
+    SF_MAX_VOICE_PLAY_COUNT,
+)
 
 
 class HGSmartAuthError(Exception):
@@ -389,6 +399,44 @@ class HGSmartApiClient:
             "on" if locked else "off",
             device_id,
         )
+        return True
+
+    async def set_lid_mode(self, device_id: str, capmode_value: str) -> bool:
+        """Set SF35 lid mode/speed/delay (ctrl identifier ``capmode``)."""
+        from .helpers import parse_capmode
+
+        if parse_capmode(capmode_value) is None:
+            _LOGGER.error("Invalid capmode value: %s", capmode_value)
+            return False
+        if not await self._put_ctrl_command(device_id, ATTR_CAPMODE, capmode_value):
+            _LOGGER.error("Lid mode: failed to set capmode=%s for %s", capmode_value, device_id)
+            return False
+        _LOGGER.info("Lid mode set to %s for %s", capmode_value, device_id)
+        return True
+
+    async def set_lid_open(self, device_id: str, open_lid: bool) -> bool:
+        """Manually open or close the SF35 lid (ctrl identifier ``capstatus``)."""
+        val = "1" if open_lid else "0"
+        if not await self._put_ctrl_command(device_id, ATTR_CAPSTATUS, val):
+            _LOGGER.error("Lid control: failed to set capstatus=%s for %s", val, device_id)
+            return False
+        _LOGGER.info("Lid %s sent to %s", "open" if open_lid else "close", device_id)
+        return True
+
+    async def set_voice_play_count(self, device_id: str, count: int) -> bool:
+        """Set SF35 meal-call play count (0=mute, 1-3) via ``choosevoice``."""
+        if not 0 <= count <= SF_MAX_VOICE_PLAY_COUNT:
+            _LOGGER.error(
+                "Invalid voice play count %d (expected 0-%d)",
+                count,
+                SF_MAX_VOICE_PLAY_COUNT,
+            )
+            return False
+        val = str(count)
+        if not await self._put_ctrl_command(device_id, ATTR_CHOOSEVOICE, val):
+            _LOGGER.error("Voice play count: failed to set %s=%s for %s", ATTR_CHOOSEVOICE, val, device_id)
+            return False
+        _LOGGER.info("Voice play count set to %s for %s", val, device_id)
         return True
 
     async def send_feed_command(self, device_id: str, portions: int = 1) -> bool:

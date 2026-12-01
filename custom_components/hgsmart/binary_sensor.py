@@ -10,6 +10,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
+from .const import ATTR_BUCKETSTATUS
 from .coordinator import HGSmartConfigEntry, HGSmartDataUpdateCoordinator
 from .helpers import get_device_info, parse_batinfo
 
@@ -33,6 +34,9 @@ async def async_setup_entry(
         # SF35: lid state (absent on S-series)
         if attributes and "capstatus" in attributes:
             entities.append(HGSmartLidSensor(coordinator, device_id, device_info))
+        # SF35: low hopper alert (absent on S-series)
+        if attributes and ATTR_BUCKETSTATUS in attributes:
+            entities.append(HGSmartLowFoodSensor(coordinator, device_id, device_info))
         # SF35: battery charging state (absent on S-series)
         if parse_batinfo(attributes) is not None:
             entities.append(HGSmartBatteryChargingSensor(coordinator, device_id, device_info))
@@ -180,5 +184,21 @@ class HGSmartLidSensor(_HGSmartAttributeBinarySensor):
     def is_on(self) -> bool | None:
         """Return true while the lid is open."""
         raw = str(self._attributes().get("capstatus", "")).strip()
+        return {"1": True, "0": False}.get(raw)
+
+
+class HGSmartLowFoodSensor(_HGSmartAttributeBinarySensor):
+    """On when the SF35 hopper reports low food (``bucketstatus == '1'``)."""
+
+    _attr_device_class = BinarySensorDeviceClass.PROBLEM
+
+    def __init__(self, coordinator, device_id, device_info) -> None:
+        """Initialize the sensor."""
+        super().__init__(coordinator, device_id, device_info, "low_food", "Low Food")
+
+    @property
+    def is_on(self) -> bool | None:
+        """Return true while the hopper is low on food."""
+        raw = str(self._attributes().get(ATTR_BUCKETSTATUS, "")).strip()
         return {"1": True, "0": False}.get(raw)
 

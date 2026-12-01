@@ -33,11 +33,11 @@ async def test_user_flow_creates_entry_without_password(hass, cloud):
 
 
 async def test_user_flow_warns_about_untested_models(hass, cloud):
-    cloud.add_device("sf", "SF35", name="Kitchen")
+    cloud.add_device("fountain", "SW28", name="Kitchen")
     result = await start_user_flow(hass)
     result = await hass.config_entries.flow.async_configure(result["flow_id"], USER_INPUT)
     assert result["step_id"] == "unsupported_models"
-    assert result["description_placeholders"] == {"devices": "- Kitchen (SF35)"}
+    assert result["description_placeholders"] == {"devices": "- Kitchen (SW28)"}
 
     result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
     assert result["type"] is FlowResultType.CREATE_ENTRY

@@ -15,7 +15,11 @@ from homeassistant.exceptions import (
     ConfigEntryNotReady,
     HomeAssistantError,
 )
-from homeassistant.helpers import config_validation as cv, device_registry as dr
+from homeassistant.helpers import (
+    config_validation as cv,
+    device_registry as dr,
+    entity_registry as er,
+)
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.setup import async_setup_component
@@ -31,6 +35,7 @@ from .audio import (
     parse_endpoint,
 )
 from .const import (
+    ATTR_CHILD,
     CONF_COMPENSATE_TIMEZONE_OFFSET,
     CONF_REFRESH_TOKEN,
     CONF_UPDATE_INTERVAL,
@@ -38,6 +43,7 @@ from .const import (
     DEFAULT_UPDATE_INTERVAL,
     DOMAIN,
     MAX_SCHEDULE_SLOTS,
+    MIN_PORTIONS,
     WEEKDAYS,
 )
 from .coordinator import (
@@ -45,7 +51,12 @@ from .coordinator import (
     HGSmartDataUpdateCoordinator,
     HGSmartRuntimeData,
 )
-from .helpers import api_locale_from_hass, api_timezone_from_hass
+from .helpers import (
+    api_locale_from_hass,
+    api_timezone_from_hass,
+    get_max_manual_portions,
+    is_sf_model,
+)
 from .schedule_offsets import (
     OFFSET_CHECK_INTERVAL,
     HGSmartScheduleOffsets,
@@ -228,6 +239,31 @@ async def _async_prepare_sound(
     return await hass.async_add_executor_job(output_path.read_bytes)
 
 
+def _async_cleanup_retired_entities(
+    hass: HomeAssistant,
+    coordinator: HGSmartDataUpdateCoordinator,
+) -> None:
+    """Remove obsolete entity registry entries left behind by older releases."""
+    ent_reg = er.async_get(hass)
+    for device_id, device_data in coordinator.data.items():
+        if not is_sf_model(device_data["device_info"]):
+            continue
+        retired: list[tuple[str, str]] = [
+            ("sensor", f"{device_id}_food_remaining"),
+            ("number", f"{device_id}_set_food_remaining"),
+            ("number", f"{device_id}_meal_call_play_count"),
+            ("select", f"{device_id}_meal_call_sound"),
+        ]
+        attributes = device_data.get("attributes")
+        if attributes is not None and ATTR_CHILD not in attributes:
+            retired.append(("switch", f"{device_id}_button_lockout"))
+
+        for platform_domain, unique_id in retired:
+            if entity_id := ent_reg.async_get_entity_id(platform_domain, DOMAIN, unique_id):
+                _LOGGER.info("Removing retired SF-series entity %s (%s)", entity_id, unique_id)
+                ent_reg.async_remove(entity_id)
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: HGSmartConfigEntry) -> bool:
     """Set up HGSmart Pet Feeder from a config entry."""
     compensate_offset = entry.options.get(CONF_COMPENSATE_TIMEZONE_OFFSET, False)
@@ -303,6 +339,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGSmartConfigEntry) -> b
             sw_version=device_info.get("fwVersion"),
         )
 
+    _async_cleanup_retired_entities(hass, coordinator)
+
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
     if (offsets := coordinator.schedule_offsets) is not None:
@@ -344,7 +382,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGSmartConfigEntry) -> b
                     ha_device_id,
                 )
                 continue
-            cloud_device_id, api_client, _, _ = runtime
+            cloud_device_id, api_client, device_coordinator, _ = runtime
+            device_info = device_coordinator.data[cloud_device_id].get("device_info") or {}
+            max_portions = get_max_manual_portions(device_info)
+            if not (MIN_PORTIONS <= portions <= max_portions):
+                raise HomeAssistantError(
+                    f"Invalid portions {portions} for {cloud_device_id}: "
+                    f"must be between {MIN_PORTIONS} and {max_portions}"
+                )
             success = await api_client.send_feed_command(cloud_device_id, portions)
 
             if not success:
