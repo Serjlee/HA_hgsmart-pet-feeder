@@ -9,6 +9,7 @@ from homeassistant.const import (
     STATE_OFF,
     STATE_ON,
     STATE_UNAVAILABLE,
+    STATE_UNKNOWN,
 )
 from homeassistant.core import State
 from homeassistant.exceptions import HomeAssistantError
@@ -153,7 +154,6 @@ async def test_sf35_states(hass, sf35, clock, setup_integration):
     assert portions.state == "7"
     assert portions.attributes["scheduled_portions"] == 5
     assert portions.attributes["manual_portions"] == 2
-    assert float(state(hass, "sensor.feeder_today_s_food_dispensed")) == 70.0
     assert state(hass, "select.feeder_lid_mode") == "Recognition Mode"
     assert state(hass, "select.feeder_lid_close_speed") == "Fast"
     assert state(hass, "number.feeder_lid_close_delay") == "1"
@@ -353,10 +353,49 @@ async def test_sf35_meal_call_play_count(hass, sf35, clock, setup_integration):
     assert state(hass, "select.feeder_meal_call") == "Mute"
 
 
+async def test_grams_entities_disabled_by_default(hass, sf35, clock, setup_integration):
+    await setup_integration()
+    ent_reg = er.async_get(hass)
+    for eid in (
+        "number.feeder_grams_per_portion",
+        "sensor.feeder_today_s_food_dispensed",
+    ):
+        entry = ent_reg.async_get(eid)
+        assert entry is not None
+        assert entry.disabled_by is er.RegistryEntryDisabler.INTEGRATION
+        assert hass.states.get(eid) is None
+
+
 async def test_grams_per_portion_updates_food_dispensed(hass, sf35, clock, setup_integration):
     await setup_integration()
+    ent_reg = er.async_get(hass)
+    for eid in (
+        "number.feeder_grams_per_portion",
+        "sensor.feeder_today_s_food_dispensed",
+    ):
+        ent_reg.async_update_entity(eid, disabled_by=None)
+    await hass.config_entries.async_reload(ENTRY_ID)
+    await hass.async_block_till_done()
+
     await call(hass, "number", "set_value", "number.feeder_grams_per_portion", value=8.5)
     assert float(state(hass, "sensor.feeder_today_s_food_dispensed")) == 59.5
+
+
+async def test_today_portions_unknown_when_today_events_unavailable(
+    hass, sf35, clock, setup_integration
+):
+    coordinator = await setup_integration()
+    assert state(hass, "sensor.feeder_today_s_dispensed_portions") == "7"
+
+    saved_events = sf35.events.pop(FEEDER)
+    await poll(hass, coordinator)
+    sensor_state = hass.states.get("sensor.feeder_today_s_dispensed_portions")
+    assert sensor_state.state == STATE_UNKNOWN
+    assert "scheduled_portions" not in sensor_state.attributes
+
+    sf35.events[FEEDER] = saved_events
+    await poll(hass, coordinator)
+    assert state(hass, "sensor.feeder_today_s_dispensed_portions") == "7"
 
 
 async def test_sf35_low_food_alert_and_unknown_value(hass, sf35, clock, setup_integration):
@@ -402,10 +441,44 @@ async def test_sf35_removes_retired_entities_from_registry(hass, sf35, clock):
     assert "select.feeder_meal_call" in ids
 
 
+async def test_sf35_keeps_lockout_when_attributes_unavailable(hass, sf35, clock):
+    sf35.api.get_device_attributes.side_effect = None
+    sf35.api.get_device_attributes.return_value = None
+    entry = add_entry(hass)
+    ent_reg = er.async_get(hass)
+    ent_reg.async_get_or_create(
+        "switch", DOMAIN, f"{FEEDER}_button_lockout", config_entry=entry
+    )
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert ent_reg.async_get_entity_id("switch", DOMAIN, f"{FEEDER}_button_lockout") is not None
+
+
 async def test_grams_per_portion_restore_refreshes_food_dispensed(
-    hass, sf35, clock, setup_integration
+    hass, sf35, clock
 ):
+    entry = add_entry(hass)
+    ent_reg = er.async_get(hass)
+    ent_reg.async_get_or_create(
+        "number",
+        DOMAIN,
+        f"{FEEDER}_grams_per_portion",
+        config_entry=entry,
+        suggested_object_id="feeder_grams_per_portion",
+        disabled_by=None,
+    )
+    ent_reg.async_get_or_create(
+        "sensor",
+        DOMAIN,
+        f"{FEEDER}_today_food_dispensed",
+        config_entry=entry,
+        suggested_object_id="feeder_today_s_food_dispensed",
+        disabled_by=None,
+    )
     mock_restore_cache(hass, [State("number.feeder_grams_per_portion", "5.0")])
-    await setup_integration()
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
     assert state(hass, "number.feeder_grams_per_portion") == "5.0"
     assert float(state(hass, "sensor.feeder_today_s_food_dispensed")) == 35.0

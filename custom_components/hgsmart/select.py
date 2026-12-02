@@ -215,37 +215,6 @@ class _HGSmartLidSelectBase(CoordinatorEntity, SelectEntity):
         attrs = device_data.get("attributes") or {}
         return parse_capmode(attrs.get(ATTR_CAPMODE))
 
-    async def _apply_capmode(
-        self,
-        new_raw: str,
-        new_prefs: dict[str, Any],
-        error_msg: str,
-    ) -> None:
-        device_data = self.coordinator.data.get(self.device_id)
-        if not device_data:
-            raise HomeAssistantError("Device data not available")
-        attrs = device_data.setdefault("attributes", {})
-        old_raw = attrs.get(ATTR_CAPMODE)
-        prefs = self._prefs()
-        old_prefs = dict(prefs)
-
-        prefs.clear()
-        prefs.update(new_prefs)
-        attrs[ATTR_CAPMODE] = new_raw
-        self.coordinator.async_update_listeners()
-        try:
-            if not await self.api.set_lid_mode(self.device_id, new_raw):
-                raise HomeAssistantError(error_msg)
-        except Exception:
-            if old_raw is None:
-                attrs.pop(ATTR_CAPMODE, None)
-            else:
-                attrs[ATTR_CAPMODE] = old_raw
-            prefs.clear()
-            prefs.update(old_prefs)
-            self.coordinator.async_update_listeners()
-            raise
-
     @property
     def available(self) -> bool:
         """Return if entity is available."""
@@ -284,18 +253,20 @@ class HGSmartLidModeSelect(_HGSmartLidSelectBase):
         """Switch lid mode while remembering recognition speed and delay."""
         if option not in self._attr_options:
             raise ValueError(f"Invalid option: {option}")
-        parsed = self._parsed_capmode()
-        prefs = dict(self._prefs())
-        if option == LID_MODE_ALWAYS_OPEN:
-            if parsed and parsed["recognition"]:
-                prefs = {"speed": parsed["speed"], "delay": parsed["delay"]}
-            await self._apply_capmode("0000", prefs, "Failed to set lid mode on device")
-            return
-        speed = prefs.get("speed", LID_SPEED_FAST)
-        delay = int(prefs.get("delay", 1))
-        new_raw = build_capmode(True, speed, delay)
-        await self._apply_capmode(
-            new_raw, {"speed": speed, "delay": delay}, "Failed to set lid mode on device"
+
+        def build(
+            parsed: dict[str, Any] | None, prefs: dict[str, Any]
+        ) -> tuple[str, dict[str, Any]]:
+            if option == LID_MODE_ALWAYS_OPEN:
+                if parsed and parsed["recognition"]:
+                    prefs = {"speed": parsed["speed"], "delay": parsed["delay"]}
+                return "0000", prefs
+            speed = prefs.get("speed", LID_SPEED_FAST)
+            delay = int(prefs.get("delay", 1))
+            return build_capmode(True, speed, delay), {"speed": speed, "delay": delay}
+
+        await self.coordinator.async_update_capmode(
+            self.device_id, self._lid_prefs, build, "Failed to set lid mode on device"
         )
 
 
@@ -330,15 +301,22 @@ class HGSmartLidCloseSpeedSelect(_HGSmartLidSelectBase):
         """Set lid close speed (enables Recognition Mode if Always Open)."""
         if option not in self._attr_options:
             raise ValueError(f"Invalid option: {option}")
-        parsed = self._parsed_capmode()
-        delay = (
-            parsed["delay"]
-            if parsed and parsed["recognition"] and parsed["delay"]
-            else int(self._prefs().get("delay", 1))
-        )
-        new_raw = build_capmode(True, option, delay)
-        await self._apply_capmode(
-            new_raw, {"speed": option, "delay": delay}, "Failed to set lid close speed on device"
+
+        def build(
+            parsed: dict[str, Any] | None, prefs: dict[str, Any]
+        ) -> tuple[str, dict[str, Any]]:
+            delay = (
+                parsed["delay"]
+                if parsed and parsed["recognition"] and parsed["delay"]
+                else int(prefs.get("delay", 1))
+            )
+            return build_capmode(True, option, delay), {"speed": option, "delay": delay}
+
+        await self.coordinator.async_update_capmode(
+            self.device_id,
+            self._lid_prefs,
+            build,
+            "Failed to set lid close speed on device",
         )
 
 

@@ -259,6 +259,7 @@ class HGSmartGramsPerPortionNumber(CoordinatorEntity, RestoreEntity, NumberEntit
     """Config number entity storing kibble grams per portion locally in HA."""
 
     _attr_entity_category = EntityCategory.CONFIG
+    _attr_entity_registry_enabled_default = False
 
     def __init__(
         self,
@@ -361,37 +362,24 @@ class HGSmartLidCloseDelayNumber(CoordinatorEntity, NumberEntity):
 
     async def async_set_native_value(self, value: float) -> None:
         """Write updated capmode delay (enables Recognition Mode if Always Open)."""
-        device_data = self.coordinator.data.get(self.device_id)
-        if not device_data:
-            raise HomeAssistantError("Device data not available")
         delay = int(value)
-        attrs = device_data.setdefault("attributes", {})
-        old_raw = attrs.get(ATTR_CAPMODE)
-        parsed = parse_capmode(old_raw)
-        prefs = self._prefs()
-        old_prefs = dict(prefs)
-        speed = (
-            parsed["speed"]
-            if parsed and parsed["recognition"] and parsed["speed"]
-            else prefs.get("speed", LID_SPEED_FAST)
+
+        def build(
+            parsed: dict[str, Any] | None, prefs: dict[str, Any]
+        ) -> tuple[str, dict[str, Any]]:
+            speed = (
+                parsed["speed"]
+                if parsed and parsed["recognition"] and parsed["speed"]
+                else prefs.get("speed", LID_SPEED_FAST)
+            )
+            return build_capmode(True, speed, delay), {"speed": speed, "delay": delay}
+
+        await self.coordinator.async_update_capmode(
+            self.device_id,
+            self._lid_prefs,
+            build,
+            "Failed to set lid close delay on device",
         )
-        new_raw = build_capmode(True, speed, delay)
-        prefs["speed"] = speed
-        prefs["delay"] = delay
-        attrs[ATTR_CAPMODE] = new_raw
-        self.coordinator.async_update_listeners()
-        try:
-            if not await self.api.set_lid_mode(self.device_id, new_raw):
-                raise HomeAssistantError("Failed to set lid close delay on device")
-        except Exception:
-            if old_raw is None:
-                attrs.pop(ATTR_CAPMODE, None)
-            else:
-                attrs[ATTR_CAPMODE] = old_raw
-            prefs.clear()
-            prefs.update(old_prefs)
-            self.coordinator.async_update_listeners()
-            raise
 
     @property
     def available(self) -> bool:

@@ -30,8 +30,10 @@ class FakeCloud:
         }
         self.stats: dict[str, dict[str, Any] | None] = {}
         self.events: dict[str, list[dict[str, Any]]] = {}
+        self.events_by_locale: dict[tuple[str, str | None], list[dict[str, Any]] | None] = {}
 
         self.api = create_autospec(HGSmartApiClient, instance=True)
+        self.api.locale = "en"
         self.api.refresh_token = "refresh-token"
         self.api.authenticate.return_value = True
         self.api.login.return_value = True
@@ -67,8 +69,12 @@ class FakeCloud:
     async def read(self, device):
         return deepcopy(self.attributes[device])
 
-    async def get_events(self, device):
-        events = self.events.get(device)
+    async def get_events(self, device, *, locale=None):
+        key = (device, locale)
+        if key in self.events_by_locale:
+            events = self.events_by_locale[key]
+        else:
+            events = self.events.get(device)
         if events is None:
             return None
         return {"events": deepcopy(events), "total": len(events)}

@@ -544,6 +544,22 @@ class HGSmartLastManualFeedSensor(_HGSmartFeedTimeSensor):
         return {"portions": parsed["portions"], "source": parsed["source"]}
 
 
+def _today_dispensed_for_device(
+    device_data: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Parse English today_events when available, or return None on fetch failure."""
+    if not device_data or device_data.get("today_events_available") is False:
+        return None
+    events_payload = (
+        device_data.get("today_events_en")
+        if "today_events_en" in device_data
+        else device_data.get("today_events")
+    )
+    if events_payload is None:
+        return None
+    return parse_today_dispensed(events_payload.get("events"))
+
+
 class HGSmartTodayPortionsSensor(HGSmartSensorBase):
     """Total portions dispensed today from scheduled and manual feeds."""
 
@@ -560,22 +576,21 @@ class HGSmartTodayPortionsSensor(HGSmartSensorBase):
         self._attr_state_class = SensorStateClass.TOTAL_INCREASING
         self._attr_icon = "mdi:bowl-mix"
 
-    def _dispensed(self) -> dict[str, Any]:
-        device_data = self.coordinator.data.get(self.device_id) or {}
-        today_events = device_data.get("today_events") or {}
-        return parse_today_dispensed(today_events.get("events"))
+    def _dispensed(self) -> dict[str, Any] | None:
+        return _today_dispensed_for_device(self.coordinator.data.get(self.device_id))
 
     @property
     def native_value(self) -> int | None:
         """Return total portions dispensed today."""
-        if not self.coordinator.data.get(self.device_id):
-            return None
-        return self._dispensed()["total_portions"]
+        data = self._dispensed()
+        return data["total_portions"] if data is not None else None
 
     @property
-    def extra_state_attributes(self) -> dict[str, Any]:
+    def extra_state_attributes(self) -> dict[str, Any] | None:
         """Return scheduled vs. manual portion breakdown."""
         data = self._dispensed()
+        if data is None:
+            return None
         return {
             "scheduled_portions": data["scheduled_portions"],
             "manual_portions": data["manual_portions"],
@@ -591,6 +606,7 @@ class HGSmartTodayFoodDispensedSensor(HGSmartSensorBase):
     _attr_device_class = SensorDeviceClass.WEIGHT
     _attr_native_unit_of_measurement = UnitOfMass.GRAMS
     _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_entity_registry_enabled_default = False
 
     def __init__(
         self,
@@ -609,11 +625,10 @@ class HGSmartTodayFoodDispensedSensor(HGSmartSensorBase):
     @property
     def native_value(self) -> float | None:
         """Return total grams dispensed today."""
-        device_data = self.coordinator.data.get(self.device_id)
-        if not device_data:
+        data = _today_dispensed_for_device(self.coordinator.data.get(self.device_id))
+        if data is None:
             return None
-        today_events = device_data.get("today_events") or {}
-        portions = parse_today_dispensed(today_events.get("events"))["total_portions"]
+        portions = data["total_portions"]
         grams = self.runtime_data.grams_per_portion.get(
             self.device_id, DEFAULT_GRAMS_PER_PORTION
         )

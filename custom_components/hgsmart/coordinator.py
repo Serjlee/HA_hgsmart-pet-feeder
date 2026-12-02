@@ -13,7 +13,7 @@ from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .api import HGSmartApiClient, HGSmartAuthError
-from .const import DOMAIN
+from .const import ATTR_CAPMODE, DOMAIN
 from .helpers import (
     build_plan_value,
     get_schedule_slot_count,
@@ -22,6 +22,7 @@ from .helpers import (
     is_sf_model,
     is_supported_model,
     local_days_to_mask,
+    parse_capmode,
     parse_plan_value,
 )
 
@@ -73,6 +74,7 @@ class HGSmartDataUpdateCoordinator(DataUpdateCoordinator):
         self.api = api
         self.schedule_offsets: HGSmartScheduleOffsets | None = None
         self._schedule_locks: dict[str, asyncio.Lock] = {}
+        self._capmode_locks: dict[str, asyncio.Lock] = {}
         self._schedule_revisions: dict[str, int] = {}
         self._warned_unsupported: set[str] = set()
         self._pending_schedules: dict[tuple[str, int], tuple[float, dict[str, Any]]] = {}
@@ -82,6 +84,50 @@ class HGSmartDataUpdateCoordinator(DataUpdateCoordinator):
         if device_id not in self._schedule_locks:
             self._schedule_locks[device_id] = asyncio.Lock()
         return self._schedule_locks[device_id]
+
+    def get_capmode_lock(self, device_id: str) -> asyncio.Lock:
+        """Serialize SF35 lid capmode writes against the device's shared state."""
+        if device_id not in self._capmode_locks:
+            self._capmode_locks[device_id] = asyncio.Lock()
+        return self._capmode_locks[device_id]
+
+    async def async_update_capmode(
+        self,
+        device_id: str,
+        lid_prefs: dict[str, dict[str, Any]],
+        build_update: Callable[
+            [dict[str, Any] | None, dict[str, Any]], tuple[str, dict[str, Any]]
+        ],
+        error_msg: str,
+    ) -> None:
+        """Apply a serialized optimistic capmode update and roll back on failure."""
+        async with self.get_capmode_lock(device_id):
+            device_data = (self.data or {}).get(device_id)
+            if not device_data:
+                raise HomeAssistantError("Device data not available")
+            attrs = device_data.setdefault("attributes", {})
+            old_raw = attrs.get(ATTR_CAPMODE)
+            parsed = parse_capmode(old_raw)
+            prefs = lid_prefs.setdefault(device_id, {})
+            old_prefs = dict(prefs)
+
+            new_raw, new_prefs = build_update(parsed, old_prefs)
+            prefs.clear()
+            prefs.update(new_prefs)
+            attrs[ATTR_CAPMODE] = new_raw
+            self.async_update_listeners()
+            try:
+                if not await self.api.set_lid_mode(device_id, new_raw):
+                    raise HomeAssistantError(error_msg)
+            except Exception:
+                if old_raw is None:
+                    attrs.pop(ATTR_CAPMODE, None)
+                else:
+                    attrs[ATTR_CAPMODE] = old_raw
+                prefs.clear()
+                prefs.update(old_prefs)
+                self.async_update_listeners()
+                raise
 
     async def async_update_schedule(
         self,
@@ -293,6 +339,17 @@ class HGSmartDataUpdateCoordinator(DataUpdateCoordinator):
                     schedule_revisions[device_id] = self._schedule_revisions.get(device_id, 0)
                     attributes = await self.api.get_device_attributes(device_id)
                     today_events = await self.api.get_device_today_events(device_id)
+                    is_english = str(
+                        getattr(self.api, "locale", "") or ""
+                    ).lower().startswith("en")
+                    if is_english:
+                        today_events_en = today_events
+                    elif today_events is not None:
+                        today_events_en = await self.api.get_device_today_events(
+                            device_id, locale="en"
+                        )
+                    else:
+                        today_events_en = None
                 except HGSmartAuthError:
                     raise
                 except Exception:  # pylint: disable=broad-except
@@ -331,6 +388,8 @@ class HGSmartDataUpdateCoordinator(DataUpdateCoordinator):
                     **snapshot,
                     "today_events": today_events
                     or {"events": [], "total": 0},
+                    "today_events_en": today_events_en,
+                    "today_events_available": today_events_en is not None,
                 }
 
             if not device_data:

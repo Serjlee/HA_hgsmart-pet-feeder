@@ -507,3 +507,16 @@ async def test_set_voice_play_count(cloud, client, count):
 async def test_set_voice_play_count_rejects_invalid(cloud, client, count):
     assert not await client.set_voice_play_count(DEVICE, count)
     assert cloud.requests == []
+
+
+async def test_today_events_locale_override(cloud, client):
+    client.locale = "fr"
+    events = [{"event": "1_1", "eventDesc": "Scheduled distribution of 2 portion(s).", "createTime": "08:00"}]
+    cloud.reply("GET", f"/app/device/today/{DEVICE}", {"code": 200, "data": events})
+
+    assert await client.get_device_today_events(DEVICE, locale="en") == {
+        "events": events,
+        "total": 1,
+    }
+    assert cloud.requests[-1].headers["Accept-Language"] == "en"
+    assert client.locale == "fr"
