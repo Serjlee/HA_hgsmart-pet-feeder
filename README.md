@@ -73,6 +73,24 @@ For hardware tests without Home Assistant, use the deliberately limited
 upload only; it neither exposes nor calls a feeding operation. See
 [`tools/README.md`](tools/README.md) for setup and usage.
 
+## Dashboard card
+
+The integration ships a card with status, manual feeding, the feeding schedule
+and today's activity. Add it from **Add card → HGSmart Pet Feeder**, or in YAML:
+
+```yaml
+type: custom:hgsmart-feeder-card
+device_id: <your feeder's device id>
+preset: normal  # compact, normal or extended
+```
+
+- `compact`: status, food and desiccant levels, and manual feeding
+- `normal`: adds the schedule and today's stats with the latest events
+- `extended`: adds all of today's events and the feeder settings
+
+The card is built from [`frontend/`](frontend); after editing its sources, run
+`npm ci && npm run build` there and commit the updated `feeder-card.js`.
+
 ## Example cards
 
 All example cards use the S25D model, remember to replace any `s25d` occurrence with your device model (ie: `s30d`)

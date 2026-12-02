@@ -1,5 +1,6 @@
 """The HGSmart Pet Feeder integration."""
 import asyncio
+import hashlib
 import logging
 import shutil
 import tempfile
@@ -7,6 +8,8 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
+from homeassistant.components.frontend import add_extra_js_url
+from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_USERNAME, Platform
 from homeassistant.core import HomeAssistant, ServiceCall
@@ -22,6 +25,7 @@ from homeassistant.helpers import (
 )
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.helpers.typing import ConfigType
 from homeassistant.setup import async_setup_component
 import voluptuous as vol
 
@@ -96,6 +100,11 @@ SET_SCHEDULE_DAYS_SCHEMA = vol.Schema(
     },
     extra=vol.ALLOW_EXTRA,
 )
+
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+
+CARD_URL = f"/{DOMAIN}/feeder-card.js"
+CARD_PATH = Path(__file__).parent / "feeder-card.js"
 
 PLATFORMS: list[Platform] = [
     Platform.SENSOR,
@@ -265,6 +274,19 @@ def _async_cleanup_retired_entities(
             if entity_id := ent_reg.async_get_entity_id(platform_domain, DOMAIN, unique_id):
                 _LOGGER.info("Removing retired SF-series entity %s (%s)", entity_id, unique_id)
                 ent_reg.async_remove(entity_id)
+
+
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    """Serve the Lovelace card."""
+    # Absent in tests, always loaded in a real install
+    if "frontend" not in hass.config.components:
+        return True
+    card = await hass.async_add_executor_job(CARD_PATH.read_bytes)
+    await hass.http.async_register_static_paths(
+        [StaticPathConfig(CARD_URL, str(CARD_PATH), True)]
+    )
+    add_extra_js_url(hass, f"{CARD_URL}?v={hashlib.sha1(card).hexdigest()[:8]}")
+    return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: HGSmartConfigEntry) -> bool:
