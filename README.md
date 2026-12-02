@@ -81,11 +81,20 @@ and today's activity. Add it from **Add card → HGSmart Pet Feeder**, or in YAM
 ```yaml
 type: custom:hgsmart-feeder-card
 device_id: <your feeder's device id>
-preset: normal  # compact, normal or extended
 ```
 
-- `compact`: status, food and desiccant levels, and manual feeding
-- `normal`: adds the schedule and today's stats with the latest events
+Everything else is optional and can also be set from the card editor:
+
+| Option | Description |
+| --- | --- |
+| `title` | Replaces the device name in the header |
+| `preset` | `compact`, `normal` (default) or `extended`, see below |
+| `sections` | Your own list of sections, in order, replacing the preset's: `feed`, `supplies`, `schedule`, `today`, `events`, `settings` |
+| `confirm_feed` | `true` to require a second tap on Feed within 3 seconds |
+| `bowls` | Names for two-bowl feeders, e.g. `{left: Luna, right: Milo}`, shown in today's stats |
+
+- `compact`: manual feeding, food and desiccant levels, and the schedule
+- `normal`: adds today's stats with the latest events
 - `extended`: adds all of today's events and the feeder settings
 
 The card is built from [`frontend/`](frontend); after editing its sources, run

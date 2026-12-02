@@ -47,6 +47,12 @@ h3 {
   font-size: 0.875em;
   --mdc-icon-size: 16px;
 }
+.chip.icon {
+  padding: 4px;
+}
+.chip.alert {
+  color: var(--error-color, #db4437);
+}
 .row {
   display: flex;
   align-items: center;
@@ -67,6 +73,14 @@ h3 {
   color: var(--secondary-text-color);
   min-width: 3.5em;
   text-align: end;
+}
+.meals {
+  margin: 0 0 8px 32px;
+  padding-left: 12px;
+  border-left: 2px solid var(--divider-color);
+}
+.name ha-icon {
+  color: var(--state-icon-color);
 }
 .meal.off > :not(ha-switch) {
   opacity: 0.5;
@@ -102,6 +116,9 @@ h3 {
   display: flex;
   gap: 12px;
   padding: 2px 0;
+}
+.event.empty {
+  color: var(--secondary-text-color);
 }
 .time {
   color: var(--secondary-text-color);
