@@ -26,21 +26,22 @@ const SECTION_LABELS: Record<Section, string> = {
   events: "Today's events",
   settings: "Settings",
 };
-const PRESETS = {
-  compact: ["feed", "supplies", "schedule"],
-  normal: ["feed", "supplies", "schedule", "today", "events"],
-  extended: ["feed", "supplies", "schedule", "today", "events", "settings"],
-} satisfies Record<string, Section[]>;
-type Preset = keyof typeof PRESETS;
+const DEFAULT_SECTIONS: Section[] = ["feed", "supplies", "schedule"];
 
 interface CardConfig {
   device_id: string;
   title?: string;
-  preset?: Preset;
+  icon?: string;
   sections?: Section[];
   confirm_feed?: boolean;
   bowls?: { left?: string; right?: string };
 }
+
+const DEFAULT_ICON = "mdi:paw";
+// ponytail: assumed desiccant lifetime for its level bar, read it from the device if it varies
+const DESICCANT_DAYS = 30;
+const LOW_FOOD_PERCENT = 20;
+const LOW_DESICCANT_DAYS = 7;
 
 // Keys are unique_id suffixes, so renaming entities doesn't break the card
 const STATUS_KEYS = ["online", "lid", "battery_level"];
@@ -58,6 +59,14 @@ const STAT_LABELS: Record<string, string> = {
   last_manual_feed: "Last manual feed",
 };
 const MAX_EVENTS = 5;
+// Event codes as observed in the prototype from issue #23; anything else is a pet eating
+const EVENT_KINDS: Record<string, { icon: string; kind: "feed" | "eat" }> = {
+  "1_1": { icon: "mdi:calendar-clock", kind: "feed" },
+  "1_2": { icon: "mdi:hand-pointing-down", kind: "feed" },
+  "1_9": { icon: "mdi:alpha-l-circle", kind: "eat" },
+  "1_10": { icon: "mdi:alpha-r-circle", kind: "eat" },
+};
+const EATING_EVENT = { icon: "mdi:silverware-fork-knife", kind: "eat" } as const;
 const CONFIRM_TIMEOUT_MS = 3000;
 const WEEKDAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 
@@ -83,15 +92,7 @@ class HGSmartFeederCard extends LitElement {
       schema: [
         { name: "device_id", required: true, selector: { device: { integration: "hgsmart" } } },
         { name: "title", selector: { text: {} } },
-        {
-          name: "preset",
-          selector: {
-            select: {
-              mode: "dropdown",
-              options: Object.keys(PRESETS).map((p) => ({ value: p, label: p[0].toUpperCase() + p.slice(1) })),
-            },
-          },
-        },
+        { name: "icon", selector: { icon: { placeholder: DEFAULT_ICON } } },
         {
           name: "sections",
           selector: {
@@ -117,27 +118,24 @@ class HGSmartFeederCard extends LitElement {
         ({
           device_id: "Feeder",
           title: "Title",
-          preset: "Layout",
+          icon: "Icon",
           sections: "Sections",
           confirm_feed: "Tap Feed twice to feed",
           left: "Left bowl",
           right: "Right bowl",
         })[s.name],
       computeHelper: (s: { name: string }) =>
-        s.name === "sections" ? "Replaces the layout's sections, in this order. Leave empty to follow the layout" : undefined,
+        s.name === "sections" ? "Shown in this order, drag to rearrange. Left empty, the card shows the default ones" : undefined,
     };
   }
 
   static getStubConfig(hass: HomeAssistant): CardConfig {
     const entity = Object.values(hass.entities).find((e) => e.platform === "hgsmart" && e.device_id);
-    return { device_id: entity?.device_id ?? "" };
+    return { device_id: entity?.device_id ?? "", sections: [...DEFAULT_SECTIONS] };
   }
 
   setConfig(config: CardConfig) {
     if (!config.device_id) throw new Error("Select a feeder");
-    if (config.preset && !(config.preset in PRESETS)) {
-      throw new Error(`preset must be one of: ${Object.keys(PRESETS).join(", ")}`);
-    }
     const unknown = config.sections?.filter((s) => !SECTIONS.includes(s));
     if (unknown?.length) {
       throw new Error(`Unknown sections: ${unknown.join(", ")}. Use: ${SECTIONS.join(", ")}`);
@@ -195,23 +193,25 @@ class HGSmartFeederCard extends LitElement {
     const device = this.hass.devices[this._config.device_id];
     if (!device) return html`<ha-card><div class="content">Feeder not found</div></ha-card>`;
 
-    const preset = this._config.preset ?? "normal";
     const sections: Record<Section, () => unknown> = {
       feed: () => this._feed(),
       supplies: () => this._supplies(),
       schedule: () => this._schedule(),
       today: () => this._today(),
-      events: () => this._events(preset === "extended" ? Infinity : MAX_EVENTS),
+      events: () => this._events(),
       settings: () => this._settings(),
     };
     return html`<ha-card>
       <div class="header">
-        <span class="title">${this._config.title || (device.name_by_user ?? device.name)}</span>
-        ${this._keys ? this._status() : nothing}
+        <div class="avatar"><ha-icon icon=${this._config.icon || DEFAULT_ICON}></ha-icon></div>
+        <div class="heading">
+          <div class="title">${this._config.title || (device.name_by_user ?? device.name)}</div>
+          ${this._keys ? this._status() : nothing}
+        </div>
       </div>
       ${this._keys
         ? html`<div class="content">
-            ${(this._config.sections?.length ? this._config.sections : PRESETS[preset]).map((s) => sections[s]())}
+            ${(this._config.sections?.length ? this._config.sections : DEFAULT_SECTIONS).map((s) => sections[s]())}
           </div>`
         : nothing}
     </ha-card>`;
@@ -219,7 +219,7 @@ class HGSmartFeederCard extends LitElement {
 
   private _status() {
     const charging = this._state("battery_charging")?.state === "on";
-    return html`<div class="chips">
+    return html`<div class="status">
       ${STATUS_KEYS.filter((k) => this._state(k)).map((k) => {
         const s = this._state(k)!;
         const text = this.hass.formatEntityState(s);
@@ -254,48 +254,77 @@ class HGSmartFeederCard extends LitElement {
   private _supplies() {
     const food = this._state("set_food_remaining");
     const desiccant = this._state("desiccant_expiry");
-    return html`
+    if (!food && !desiccant) return nothing;
+    const days = Number(desiccant?.state);
+    return html`<div class="supplies">
       ${food
-        ? this._row(
+        ? this._tile(
             "set_food_remaining",
             "Food",
+            Number(food.state) < LOW_FOOD_PERCENT,
             html`<input
-                type="range"
-                min="0"
-                max="100"
-                .value=${food.state}
-                @change=${(e: Event) =>
-                  this._call("number", "set_value", "set_food_remaining", {
-                    value: (e.target as HTMLInputElement).value,
-                  })}
-              />
-              <span class="value">${this.hass.formatEntityState(food)}</span>`,
+              type="range"
+              class="level"
+              min="0"
+              max="100"
+              aria-label="Food level"
+              .value=${food.state}
+              style="--level: ${Number(food.state)}%"
+              @change=${(e: Event) =>
+                this._call("number", "set_value", "set_food_remaining", {
+                  value: (e.target as HTMLInputElement).value,
+                })}
+            />`,
           )
         : nothing}
       ${desiccant
-        ? this._row(
+        ? this._tile(
             "desiccant_expiry",
             "Desiccant",
-            html`<span class="value">${this.hass.formatEntityState(desiccant)}</span>
-              <button class="action" @click=${() => this._call("button", "press", "reset_desiccant")}>
-                Reset
-              </button>`,
+            days <= LOW_DESICCANT_DAYS,
+            html`<div class="bar" style="--level: ${Math.min(100, (days / DESICCANT_DAYS) * 100)}%"></div>
+              <button class="link" @click=${() => this._call("button", "press", "reset_desiccant")}>Reset</button>`,
           )
         : nothing}
-    `;
+    </div>`;
+  }
+
+  private _tile(key: string, label: string, low: boolean, body: unknown) {
+    const s = this._state(key)!;
+    return html`<div class="tile ${low ? "low" : ""}">
+      <button class="tile-head" @click=${() => this._moreInfo(key)}>
+        <ha-state-icon .hass=${this.hass} .stateObj=${s}></ha-state-icon>
+        <span class="tile-label">${label}</span>
+        <span class="tile-value">${this.hass.formatEntityState(s)}</span>
+      </button>
+      <div class="tile-body">${body}</div>
+    </div>`;
   }
 
   private _feed() {
     const portions = this._state("manual_feed_portions");
     if (!portions) return nothing;
-    return this._row(
-      "manual_feed_portions",
-      "Portions",
-      html`${this._numberInput("manual_feed_portions", portions)}
-        <button class="action primary" @click=${this._pressFeed}>
-          ${this._confirming ? "Confirm" : "Feed"}
-        </button>`,
-    );
+    const value = Number(portions.state);
+    const { min = 1, max = 9 } = portions.attributes;
+    const set = (v: number) => this._call("number", "set_value", "manual_feed_portions", { value: v });
+    return html`<div class="feed">
+      <div class="stepper" role="group" aria-label="Portions">
+        <button aria-label="Fewer portions" ?disabled=${value <= min} @click=${() => set(value - 1)}>
+          <ha-icon icon="mdi:minus"></ha-icon>
+        </button>
+        <button class="count" @click=${() => this._moreInfo("manual_feed_portions")}>
+          <span class="count-value">${portions.state}</span>
+          ${value === 1 ? "portion" : "portions"}
+        </button>
+        <button aria-label="More portions" ?disabled=${value >= max} @click=${() => set(value + 1)}>
+          <ha-icon icon="mdi:plus"></ha-icon>
+        </button>
+      </div>
+      <button class="feed-button ${this._confirming ? "confirming" : ""}" @click=${this._pressFeed}>
+        <ha-icon icon="mdi:food"></ha-icon>
+        ${this._confirming ? "Tap to confirm" : "Feed"}
+      </button>
+    </div>`;
   }
 
   private _pressFeed() {
@@ -318,12 +347,12 @@ class HGSmartFeederCard extends LitElement {
     const active = slots.filter((slot) => this._state(`schedule_${slot}_enabled`)?.state === "on");
     const next = this._nextMeal(active);
     const toggle = () => (this._scheduleOpen = !this._scheduleOpen);
-    return html`<div class="row">
+    return html`<div class="row schedule">
         <button class="name" @click=${toggle}>
           <ha-icon icon="mdi:calendar-clock"></ha-icon>
-          Schedule
+          <span>Schedule <span class="muted">· ${active.length} active</span></span>
         </button>
-        <span class="value">${active.length} active${next ? ` · next ${next}` : ""}</span>
+        ${next ? html`<span class="pill">${next}</span>` : nothing}
         <button class="action" aria-expanded=${String(!!this._scheduleOpen)} @click=${toggle}>
           ${this._scheduleOpen ? "Done" : "Edit"}
         </button>
@@ -349,9 +378,13 @@ class HGSmartFeederCard extends LitElement {
     }
     if (!next) return undefined;
     const time = next.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-    return next.toDateString() === now.toDateString()
-      ? time
-      : `${next.toLocaleDateString([], { weekday: "short" })} ${time}`;
+    if (next.toDateString() !== now.toDateString()) {
+      return `${next.toLocaleDateString([], { weekday: "short" })} ${time}`;
+    }
+    // ponytail: only refreshes when Home Assistant pushes a state change
+    const minutes = Math.ceil((next.getTime() - now.getTime()) / 60000);
+    const hours = Math.floor(minutes / 60);
+    return `${time} · in ${hours ? `${hours}h ` : ""}${minutes % 60}m`;
   }
 
   private _meals(slots: string[]) {
@@ -388,24 +421,32 @@ class HGSmartFeederCard extends LitElement {
       <div class="stats">
         ${stats.map(
           (k) => html`<button class="stat" @click=${() => this._moreInfo(k)}>
-            <span class="stat-value">${this.hass.formatEntityState(this._state(k)!)}</span>
-            <span class="stat-label">${this._statLabel(k)}</span>
+            <ha-state-icon .hass=${this.hass} .stateObj=${this._state(k)}></ha-state-icon>
+            <span class="stat-text">
+              <span class="stat-value">${this.hass.formatEntityState(this._state(k)!)}</span>
+              <span class="stat-label">${this._statLabel(k)}</span>
+            </span>
           </button>`,
         )}
       </div>`;
   }
 
-  private _events(max: number) {
-    const events: { createTime?: string; eventDesc?: string }[] =
+  private _events() {
+    const events: { createTime?: string; eventDesc?: string; event?: string }[] =
       this._state("today_events")?.attributes.events ?? [];
     return html`<h3>Events</h3>
       ${events.length
-        ? events.slice(0, max).map(
-            (e) => html`<div class="event">
-              <span class="time">${e.createTime?.split(" ").pop()}</span>${e.eventDesc}
-            </div>`,
-          )
-        : html`<div class="event empty">Nothing yet today</div>`}`;
+        ? html`<ol class="timeline">
+            ${events.slice(0, MAX_EVENTS).map((e) => {
+              const { icon, kind } = EVENT_KINDS[e.event ?? ""] ?? EATING_EVENT;
+              return html`<li class="event">
+                <span class="time">${e.createTime?.split(" ").pop()}</span>
+                <span class="dot ${kind}"><ha-icon icon=${icon}></ha-icon></span>
+                <span>${e.eventDesc}</span>
+              </li>`;
+            })}
+          </ol>`
+        : html`<div class="empty">Nothing yet today</div>`}`;
   }
 
   private _statLabel(key: string) {
