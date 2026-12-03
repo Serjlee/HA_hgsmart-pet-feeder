@@ -12,7 +12,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import ATTR_BUCKETSTATUS
 from .coordinator import HGSmartConfigEntry, HGSmartDataUpdateCoordinator
-from .helpers import get_device_info, parse_batinfo
+from .helpers import get_device_info, is_sf_model, parse_batinfo
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -35,7 +35,7 @@ async def async_setup_entry(
         if attributes and "capstatus" in attributes:
             entities.append(HGSmartLidSensor(coordinator, device_id, device_info))
         # SF35: low hopper alert (absent on S-series)
-        if attributes and ATTR_BUCKETSTATUS in attributes:
+        if is_sf_model(device_info) or (attributes and ATTR_BUCKETSTATUS in attributes):
             entities.append(HGSmartLowFoodSensor(coordinator, device_id, device_info))
         # SF35: battery charging state (absent on S-series)
         if parse_batinfo(attributes) is not None:

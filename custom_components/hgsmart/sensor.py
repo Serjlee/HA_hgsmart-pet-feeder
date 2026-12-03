@@ -577,7 +577,9 @@ class HGSmartTodayPortionsSensor(HGSmartSensorBase):
         self._attr_icon = "mdi:bowl-mix"
 
     def _dispensed(self) -> dict[str, Any] | None:
-        return _today_dispensed_for_device(self.coordinator.data.get(self.device_id))
+        return _today_dispensed_for_device(
+            (self.coordinator.data or {}).get(self.device_id)
+        )
 
     @property
     def native_value(self) -> int | None:
@@ -625,7 +627,9 @@ class HGSmartTodayFoodDispensedSensor(HGSmartSensorBase):
     @property
     def native_value(self) -> float | None:
         """Return total grams dispensed today."""
-        data = _today_dispensed_for_device(self.coordinator.data.get(self.device_id))
+        data = _today_dispensed_for_device(
+            (self.coordinator.data or {}).get(self.device_id)
+        )
         if data is None:
             return None
         portions = data["total_portions"]

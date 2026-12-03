@@ -19,7 +19,9 @@ from .const import (
     CLIENT_SECRET,
     MAX_PORTIONS,
     MIN_PORTIONS,
+    SF_MAX_LID_CLOSE_DELAY,
     SF_MAX_VOICE_PLAY_COUNT,
+    SF_MIN_LID_CLOSE_DELAY,
 )
 
 
@@ -410,7 +412,11 @@ class HGSmartApiClient:
         """Set SF35 lid mode/speed/delay (ctrl identifier ``capmode``)."""
         from .helpers import parse_capmode
 
-        if parse_capmode(capmode_value) is None:
+        parsed = parse_capmode(capmode_value)
+        if parsed is None or (
+            parsed["recognition"]
+            and not (SF_MIN_LID_CLOSE_DELAY <= parsed["delay"] <= SF_MAX_LID_CLOSE_DELAY)
+        ):
             _LOGGER.error("Invalid capmode value: %s", capmode_value)
             return False
         if not await self._put_ctrl_command(device_id, ATTR_CAPMODE, capmode_value):

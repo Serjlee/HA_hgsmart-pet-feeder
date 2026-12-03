@@ -245,3 +245,62 @@ async def test_concurrent_capmode_updates_serialize_and_rollback(
         )
     assert coordinator.data[FEEDER]["attributes"]["capmode"] == "1207"
     assert lid_prefs[FEEDER] == {"speed": "Normal", "delay": 7}
+
+
+async def test_overlapping_poll_preserves_capmode_write_and_live_rollback(
+    hass, cloud, setup_integration
+):
+    cloud.devices[FEEDER]["type"] = "SF35"
+    cloud.attributes[FEEDER] = {"capmode": "1101"}
+    lid_prefs: dict[str, dict[str, object]] = {}
+    coordinator = await setup_integration()
+
+    write_started = asyncio.Event()
+    allow_finish = asyncio.Event()
+    fail_write = False
+
+    async def gated_set_lid_mode(device, capmode):
+        write_started.set()
+        await allow_finish.wait()
+        if fail_write:
+            return False
+        return await cloud.set_lid_mode(device, capmode)
+
+    cloud.api.set_lid_mode.side_effect = gated_set_lid_mode
+
+    write_task = asyncio.create_task(
+        coordinator.async_update_capmode(
+            FEEDER,
+            lid_prefs,
+            lambda _parsed, _prefs: ("1207", {"speed": "Normal", "delay": 7}),
+            "fail lid",
+        )
+    )
+    await write_started.wait()
+    # Poll completes while write is in flight and replaces coordinator.data[FEEDER]
+    await poll(hass, coordinator)
+    assert coordinator.data[FEEDER]["attributes"]["capmode"] == "1207"
+    allow_finish.set()
+    await write_task
+    assert coordinator.data[FEEDER]["attributes"]["capmode"] == "1207"
+
+    # Now verify rollback still mutates the newly replaced live coordinator dict
+    cloud.attributes[FEEDER]["capmode"] = "1207"
+    write_started.clear()
+    allow_finish.clear()
+    fail_write = True
+    failed_task = asyncio.create_task(
+        coordinator.async_update_capmode(
+            FEEDER,
+            lid_prefs,
+            lambda _parsed, _prefs: ("1312", {"speed": "Slow", "delay": 12}),
+            "fail lid",
+        )
+    )
+    await write_started.wait()
+    await poll(hass, coordinator)
+    allow_finish.set()
+    with pytest.raises(HomeAssistantError, match="fail lid"):
+        await failed_task
+    assert coordinator.data[FEEDER]["attributes"]["capmode"] == "1207"
+    assert lid_prefs[FEEDER] == {"speed": "Normal", "delay": 7}

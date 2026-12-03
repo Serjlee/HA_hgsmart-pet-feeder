@@ -352,8 +352,6 @@ def parse_today_dispensed(events: Any) -> dict[str, Any]:
             desc = str(item.get("eventDesc") or "")
             match = re.search(r"(\d+)\s*portion", desc, re.IGNORECASE)
             if not match:
-                match = re.search(r"\b(\d+)\b", desc)
-            if not match:
                 continue
             portions = int(match.group(1))
             if code == "1_1":

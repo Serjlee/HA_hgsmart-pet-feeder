@@ -273,13 +273,13 @@ def test_parse_today_dispensed():
         {"createTime": "2026-11-30 14:00:00", "eventDesc": "Henry ate for 01m 48s.", "event": "1_51"},
         {"createTime": "2026-11-30 12:30:00", "eventDesc": "Manual feeding of 3 portion(s).", "event": "1_2"},
         {"createTime": "2026-11-30 06:00:35", "eventDesc": "Scheduled distribution of 5 portion(s).", "event": "1_1"},
-        {"createTime": "2026-11-30 04:00:00", "eventDesc": "Distribuzione programmata 2", "event": "1_1"},
+        {"createTime": "2026-11-30 04:00:00", "eventDesc": "Feed error 500", "event": "1_1"},
     ]
     assert parse_today_dispensed(events) == {
-        "total_portions": 10,
-        "scheduled_portions": 7,
+        "total_portions": 8,
+        "scheduled_portions": 5,
         "manual_portions": 3,
-        "feed_count": 3,
+        "feed_count": 2,
         "last_feed_time": "2026-11-30 12:30:00",
         "last_feed_portions": 3,
     }

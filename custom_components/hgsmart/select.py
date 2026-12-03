@@ -92,20 +92,20 @@ async def async_setup_entry(
             entities.append(
                 HGSmartMealCallSoundSelect(coordinator, api, device_id, device_info)
             )
-        elif ATTR_CHOOSEVOICE in attributes:
+        else:
             entities.append(
                 HGSmartMealCallSelect(coordinator, api, device_id, device_info)
             )
 
-        if ATTR_CAPMODE in attributes:
+        if is_sf_model(device_info) or ATTR_CAPMODE in attributes:
             entities.append(
                 HGSmartLidModeSelect(
-                    coordinator, api, device_id, device_info, entry.runtime_data.lid_prefs
+                    coordinator, device_id, device_info, entry.runtime_data.lid_prefs
                 )
             )
             entities.append(
                 HGSmartLidCloseSpeedSelect(
-                    coordinator, api, device_id, device_info, entry.runtime_data.lid_prefs
+                    coordinator, device_id, device_info, entry.runtime_data.lid_prefs
                 )
             )
 
@@ -189,7 +189,6 @@ class _HGSmartLidSelectBase(CoordinatorEntity, SelectEntity):
     def __init__(
         self,
         coordinator: HGSmartDataUpdateCoordinator,
-        api: HGSmartApiClient,
         device_id: str,
         device_info: dict[str, Any],
         lid_prefs: dict[str, dict[str, Any]],
@@ -200,7 +199,6 @@ class _HGSmartLidSelectBase(CoordinatorEntity, SelectEntity):
         """Initialize the lid select."""
         super().__init__(coordinator)
         self._lid_prefs = lid_prefs
-        self.api = api
         self.device_id = device_id
         self._attr_unique_id = f"{device_id}_{key}"
         self._attr_name = f"{device_info['name']} {name}"
@@ -211,7 +209,7 @@ class _HGSmartLidSelectBase(CoordinatorEntity, SelectEntity):
         return self._lid_prefs.setdefault(self.device_id, {})
 
     def _parsed_capmode(self) -> dict[str, Any] | None:
-        device_data = self.coordinator.data.get(self.device_id) or {}
+        device_data = (self.coordinator.data or {}).get(self.device_id) or {}
         attrs = device_data.get("attributes") or {}
         return parse_capmode(attrs.get(ATTR_CAPMODE))
 
@@ -220,6 +218,7 @@ class _HGSmartLidSelectBase(CoordinatorEntity, SelectEntity):
         """Return if entity is available."""
         return (
             self.coordinator.last_update_success
+            and bool(self.coordinator.data)
             and self.device_id in self.coordinator.data
         )
 
@@ -232,14 +231,13 @@ class HGSmartLidModeSelect(_HGSmartLidSelectBase):
     def __init__(
         self,
         coordinator: HGSmartDataUpdateCoordinator,
-        api: HGSmartApiClient,
         device_id: str,
         device_info: dict[str, Any],
         lid_prefs: dict[str, dict[str, Any]],
     ) -> None:
         """Initialize the lid mode select."""
         super().__init__(
-            coordinator, api, device_id, device_info, lid_prefs,
+            coordinator, device_id, device_info, lid_prefs,
             "lid_mode", "Lid Mode", "mdi:door",
         )
 
@@ -278,14 +276,13 @@ class HGSmartLidCloseSpeedSelect(_HGSmartLidSelectBase):
     def __init__(
         self,
         coordinator: HGSmartDataUpdateCoordinator,
-        api: HGSmartApiClient,
         device_id: str,
         device_info: dict[str, Any],
         lid_prefs: dict[str, dict[str, Any]],
     ) -> None:
         """Initialize the lid close speed select."""
         super().__init__(
-            coordinator, api, device_id, device_info, lid_prefs,
+            coordinator, device_id, device_info, lid_prefs,
             "lid_close_speed", "Lid Close Speed", "mdi:speedometer",
         )
 
@@ -293,7 +290,9 @@ class HGSmartLidCloseSpeedSelect(_HGSmartLidSelectBase):
     def current_option(self) -> str | None:
         """Return active or remembered close speed."""
         parsed = self._parsed_capmode()
-        if parsed and parsed["recognition"]:
+        if parsed is None:
+            return None
+        if parsed["recognition"]:
             return parsed["speed"]
         return self._prefs().get("speed", LID_SPEED_FAST)
 
@@ -349,7 +348,7 @@ class HGSmartMealCallSelect(CoordinatorEntity, SelectEntity):
     @property
     def current_option(self) -> str | None:
         """Return Mute or 1x-3x from device status / attributes."""
-        device_data = self.coordinator.data.get(self.device_id)
+        device_data = (self.coordinator.data or {}).get(self.device_id)
         if not device_data:
             return None
         raw = _read_choosevoice_raw(device_data)
@@ -367,27 +366,30 @@ class HGSmartMealCallSelect(CoordinatorEntity, SelectEntity):
         """Set SF35 meal-call mute or play count."""
         if option not in self._attr_options:
             raise ValueError(f"Invalid option: {option}")
-        device_data = self.coordinator.data.get(self.device_id)
-        if not device_data:
-            raise HomeAssistantError("Device data not available")
+        async with self.coordinator.get_voice_lock(self.device_id):
+            device_data = (self.coordinator.data or {}).get(self.device_id)
+            if not device_data:
+                raise HomeAssistantError("Device data not available")
 
-        count = SF_MEAL_CALL_OPTIONS.index(option)
-        attr_keys, info_keys = _snapshot_choosevoice_keys(device_data)
-        _write_choosevoice_optimistic(device_data, str(count))
-        self.async_write_ha_state()
-
-        try:
-            if not await self.api.set_voice_play_count(self.device_id, count):
-                raise HomeAssistantError("Failed to update meal call setting on device")
-        except Exception:
-            _restore_choosevoice_keys(device_data, attr_keys, info_keys)
+            count = SF_MEAL_CALL_OPTIONS.index(option)
+            attr_keys, info_keys = _snapshot_choosevoice_keys(device_data)
+            _write_choosevoice_optimistic(device_data, str(count))
             self.async_write_ha_state()
-            raise
+
+            try:
+                if not await self.api.set_voice_play_count(self.device_id, count):
+                    raise HomeAssistantError("Failed to update meal call setting on device")
+            except Exception:
+                if (current := (self.coordinator.data or {}).get(self.device_id)) is not None:
+                    _restore_choosevoice_keys(current, attr_keys, info_keys)
+                self.async_write_ha_state()
+                raise
 
     @property
     def available(self) -> bool:
         """Return if entity is available."""
         return (
             self.coordinator.last_update_success
+            and bool(self.coordinator.data)
             and self.device_id in self.coordinator.data
         )

@@ -486,8 +486,9 @@ async def test_set_lid_mode(cloud, client):
     assert_command(cloud.requests[-1], "capmode", "1205")
 
 
-async def test_set_lid_mode_rejects_invalid(cloud, client):
-    assert not await client.set_lid_mode(DEVICE, "9999")
+@pytest.mark.parametrize("capmode", ["9999", "1100", "1116", "1199"])
+async def test_set_lid_mode_rejects_invalid(cloud, client, capmode):
+    assert not await client.set_lid_mode(DEVICE, capmode)
     assert cloud.requests == []
 
 

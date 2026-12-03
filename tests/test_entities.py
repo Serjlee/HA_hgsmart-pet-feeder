@@ -482,3 +482,43 @@ async def test_grams_per_portion_restore_refreshes_food_dispensed(
     await hass.async_block_till_done()
     assert state(hass, "number.feeder_grams_per_portion") == "5.0"
     assert float(state(hass, "sensor.feeder_today_s_food_dispensed")) == 35.0
+
+
+async def test_sf35_entities_register_without_attributes_and_recover(
+    hass, sf35, clock, setup_integration
+):
+    sf35.api.get_device_attributes.side_effect = None
+    sf35.api.get_device_attributes.return_value = None
+    coordinator = await setup_integration()
+
+    ids = entity_ids(hass)
+    for expected in (
+        "binary_sensor.feeder_low_food",
+        "button.feeder_open_lid",
+        "button.feeder_close_lid",
+        "select.feeder_lid_mode",
+        "select.feeder_lid_close_speed",
+        "select.feeder_meal_call",
+        "number.feeder_lid_close_delay",
+    ):
+        assert expected in ids
+
+    assert state(hass, "binary_sensor.feeder_low_food") == STATE_UNAVAILABLE
+    assert state(hass, "select.feeder_lid_mode") == STATE_UNKNOWN
+    assert state(hass, "select.feeder_lid_close_speed") == STATE_UNKNOWN
+    assert state(hass, "number.feeder_lid_close_delay") == STATE_UNKNOWN
+    assert state(hass, "select.feeder_meal_call") == STATE_UNKNOWN
+
+    sf35.api.get_device_attributes.side_effect = sf35.read
+    await poll(hass, coordinator)
+
+    assert state(hass, "binary_sensor.feeder_low_food") == STATE_OFF
+    assert state(hass, "select.feeder_lid_mode") == "Recognition Mode"
+    assert state(hass, "select.feeder_lid_close_speed") == "Fast"
+    assert state(hass, "number.feeder_lid_close_delay") == "1"
+    assert state(hass, "select.feeder_meal_call") == "1x"
+
+    await call(hass, "select", "select_option", "select.feeder_lid_mode", option="Always Open")
+    assert state(hass, "select.feeder_lid_mode") == "Always Open"
+    assert state(hass, "select.feeder_lid_close_speed") == "Fast"
+    assert state(hass, "number.feeder_lid_close_delay") == "1"
