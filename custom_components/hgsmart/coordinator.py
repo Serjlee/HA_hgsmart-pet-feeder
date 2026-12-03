@@ -13,7 +13,7 @@ from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .api import HGSmartApiClient, HGSmartAuthError
-from .const import DOMAIN
+from .const import ATTR_CAPMODE, DOMAIN
 from .helpers import (
     build_plan_value,
     get_schedule_slot_count,
@@ -22,6 +22,7 @@ from .helpers import (
     is_sf_model,
     is_supported_model,
     local_days_to_mask,
+    parse_capmode,
     parse_plan_value,
 )
 
@@ -73,7 +74,10 @@ class HGSmartDataUpdateCoordinator(DataUpdateCoordinator):
         self.api = api
         self.schedule_offsets: HGSmartScheduleOffsets | None = None
         self._schedule_locks: dict[str, asyncio.Lock] = {}
+        self._capmode_locks: dict[str, asyncio.Lock] = {}
+        self._voice_locks: dict[str, asyncio.Lock] = {}
         self._schedule_revisions: dict[str, int] = {}
+        self._capmode_revisions: dict[str, int] = {}
         self._warned_unsupported: set[str] = set()
         self._pending_schedules: dict[tuple[str, int], tuple[float, dict[str, Any]]] = {}
 
@@ -82,6 +86,64 @@ class HGSmartDataUpdateCoordinator(DataUpdateCoordinator):
         if device_id not in self._schedule_locks:
             self._schedule_locks[device_id] = asyncio.Lock()
         return self._schedule_locks[device_id]
+
+    def get_capmode_lock(self, device_id: str) -> asyncio.Lock:
+        """Serialize SF35 lid capmode writes against the device's shared state."""
+        if device_id not in self._capmode_locks:
+            self._capmode_locks[device_id] = asyncio.Lock()
+        return self._capmode_locks[device_id]
+
+    def get_voice_lock(self, device_id: str) -> asyncio.Lock:
+        """Serialize SF35 meal-call voice writes against the device's shared state."""
+        if device_id not in self._voice_locks:
+            self._voice_locks[device_id] = asyncio.Lock()
+        return self._voice_locks[device_id]
+
+    def _advance_capmode_revision(self, device_id: str) -> None:
+        self._capmode_revisions[device_id] = self._capmode_revisions.get(device_id, 0) + 1
+
+    async def async_update_capmode(
+        self,
+        device_id: str,
+        lid_prefs: dict[str, dict[str, Any]],
+        build_update: Callable[
+            [dict[str, Any] | None, dict[str, Any]], tuple[str, dict[str, Any]]
+        ],
+        error_msg: str,
+    ) -> None:
+        """Apply a serialized optimistic capmode update and roll back on failure."""
+        async with self.get_capmode_lock(device_id):
+            device_data = (self.data or {}).get(device_id)
+            if not device_data:
+                raise HomeAssistantError("Device data not available")
+            attrs = device_data.setdefault("attributes", {})
+            old_raw = attrs.get(ATTR_CAPMODE)
+            parsed = parse_capmode(old_raw)
+            prefs = lid_prefs.setdefault(device_id, {})
+            old_prefs = dict(prefs)
+
+            new_raw, new_prefs = build_update(parsed, old_prefs)
+            prefs.clear()
+            prefs.update(new_prefs)
+            attrs[ATTR_CAPMODE] = new_raw
+            self._advance_capmode_revision(device_id)
+            self.async_update_listeners()
+            try:
+                if not await self.api.set_lid_mode(device_id, new_raw):
+                    raise HomeAssistantError(error_msg)
+            except Exception:
+                # Re-fetch live device dict in case an overlapping poll replaced it
+                if (current := (self.data or {}).get(device_id)) is not None:
+                    current_attrs = current.setdefault("attributes", {})
+                    if old_raw is None:
+                        current_attrs.pop(ATTR_CAPMODE, None)
+                    else:
+                        current_attrs[ATTR_CAPMODE] = old_raw
+                prefs.clear()
+                prefs.update(old_prefs)
+                self._advance_capmode_revision(device_id)
+                self.async_update_listeners()
+                raise
 
     async def async_update_schedule(
         self,
@@ -270,6 +332,7 @@ class HGSmartDataUpdateCoordinator(DataUpdateCoordinator):
             # Fetch stats for each device
             device_data = {}
             schedule_revisions = {}
+            capmode_revisions = {}
             for device in devices:
                 device_id = device.get("deviceId")
                 if not device_id:
@@ -291,8 +354,20 @@ class HGSmartDataUpdateCoordinator(DataUpdateCoordinator):
                 try:
                     stats = await self.api.get_feeder_stats(device_id)
                     schedule_revisions[device_id] = self._schedule_revisions.get(device_id, 0)
+                    capmode_revisions[device_id] = self._capmode_revisions.get(device_id, 0)
                     attributes = await self.api.get_device_attributes(device_id)
                     today_events = await self.api.get_device_today_events(device_id)
+                    is_english = str(
+                        getattr(self.api, "locale", "") or ""
+                    ).lower().startswith("en")
+                    if is_english:
+                        today_events_en = today_events
+                    elif today_events is not None:
+                        today_events_en = await self.api.get_device_today_events(
+                            device_id, locale="en"
+                        )
+                    else:
+                        today_events_en = None
                 except HGSmartAuthError:
                     raise
                 except Exception:  # pylint: disable=broad-except
@@ -331,6 +406,8 @@ class HGSmartDataUpdateCoordinator(DataUpdateCoordinator):
                     **snapshot,
                     "today_events": today_events
                     or {"events": [], "total": 0},
+                    "today_events_en": today_events_en,
+                    "today_events_available": today_events_en is not None,
                 }
 
             if not device_data:
@@ -341,16 +418,27 @@ class HGSmartDataUpdateCoordinator(DataUpdateCoordinator):
             deletions_observed = False
             offsets = self.schedule_offsets
             for device_id, polled in device_data.items():
+                current = (self.data or {}).get(device_id)
                 lock = self._schedule_locks.get(device_id)
                 if (
                     schedule_revisions[device_id] != self._schedule_revisions.get(device_id, 0)
                     or (lock is not None and lock.locked())
-                ) and (current := (self.data or {}).get(device_id)) is not None:
+                ) and current is not None:
                     _merge_schedule_snapshot(polled, current)
                 elif offsets is not None and polled["schedule_attributes_available"]:
                     deletions_observed |= offsets.observe_schedule_deletions(
                         device_id, polled["attributes"]
                     )
+                cap_lock = self._capmode_locks.get(device_id)
+                if (
+                    capmode_revisions[device_id] != self._capmode_revisions.get(device_id, 0)
+                    or (cap_lock is not None and cap_lock.locked())
+                ) and current is not None:
+                    current_attrs = current.get("attributes") or {}
+                    if ATTR_CAPMODE in current_attrs:
+                        polled["attributes"][ATTR_CAPMODE] = current_attrs[ATTR_CAPMODE]
+                    else:
+                        polled["attributes"].pop(ATTR_CAPMODE, None)
 
             if offsets is not None and deletions_observed:
                 self.hass.async_create_task(

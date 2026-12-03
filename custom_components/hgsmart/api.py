@@ -19,7 +19,9 @@ from .const import (
     CLIENT_SECRET,
     MAX_PORTIONS,
     MIN_PORTIONS,
+    SF_MAX_LID_CLOSE_DELAY,
     SF_MAX_VOICE_PLAY_COUNT,
+    SF_MIN_LID_CLOSE_DELAY,
 )
 
 
@@ -80,11 +82,13 @@ class HGSmartApiClient:
         if self._owns_session and self._session and not self._session.closed:
             await self._session.close()
 
-    def _get_headers(self, use_token: bool = True) -> dict[str, str]:
+    def _get_headers(
+        self, use_token: bool = True, locale: str | None = None
+    ) -> dict[str, str]:
         """Build standard headers for API calls."""
         headers = {
             "User-Agent": "Dart/3.6 (dart:io)",
-            "Accept-Language": self.locale,
+            "Accept-Language": locale or self.locale,
             "Zoneid": self.timezone,
             "Client": CLIENT_ID,
             "Wunit": "0",
@@ -101,13 +105,14 @@ class HGSmartApiClient:
         url: str,
         *,
         timeout: float = 10,
+        locale: str | None = None,
         **kwargs: Any,
     ) -> dict[str, Any] | None:
         """Execute an API request, refreshing the token once on a 401."""
         session = self._ensure_session()
 
         async def send() -> dict[str, Any] | None:
-            headers = self._get_headers()
+            headers = self._get_headers(locale=locale)
             if isinstance(kwargs.get("data"), aiohttp.FormData):
                 # Let aiohttp set the multipart Content-Type with its boundary
                 del headers["Content-Type"]
@@ -295,7 +300,9 @@ class HGSmartApiClient:
             return data.get("data")
         return None
 
-    async def get_device_today_events(self, device_id: str) -> dict[str, Any] | None:
+    async def get_device_today_events(
+        self, device_id: str, *, locale: str | None = None
+    ) -> dict[str, Any] | None:
         """Get today's activity log (feeding and eating events).
 
         Response shape: ``{"events": [...], "total": N}`` where each event has
@@ -304,7 +311,7 @@ class HGSmartApiClient:
         Requires correct timezone and locale for localized response.
         """
         url = f"{BASE_URL}/app/device/today/{device_id}"
-        data = await self._request("GET", url)
+        data = await self._request("GET", url, locale=locale)
         if not data:
             return None
         raw_events = data.get("data")
@@ -405,7 +412,11 @@ class HGSmartApiClient:
         """Set SF35 lid mode/speed/delay (ctrl identifier ``capmode``)."""
         from .helpers import parse_capmode
 
-        if parse_capmode(capmode_value) is None:
+        parsed = parse_capmode(capmode_value)
+        if parsed is None or (
+            parsed["recognition"]
+            and not (SF_MIN_LID_CLOSE_DELAY <= parsed["delay"] <= SF_MAX_LID_CLOSE_DELAY)
+        ):
             _LOGGER.error("Invalid capmode value: %s", capmode_value)
             return False
         if not await self._put_ctrl_command(device_id, ATTR_CAPMODE, capmode_value):

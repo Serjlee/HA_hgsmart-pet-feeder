@@ -254,8 +254,11 @@ def _async_cleanup_retired_entities(
             ("number", f"{device_id}_meal_call_play_count"),
             ("select", f"{device_id}_meal_call_sound"),
         ]
-        attributes = device_data.get("attributes")
-        if attributes is not None and ATTR_CHILD not in attributes:
+        attributes = device_data.get("attributes") or {}
+        if (
+            device_data.get("schedule_attributes_available")
+            and ATTR_CHILD not in attributes
+        ):
             retired.append(("switch", f"{device_id}_button_lockout"))
 
         for platform_domain, unique_id in retired:
@@ -373,7 +376,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGSmartConfigEntry) -> b
             portions,
         )
 
-        processed_any = False
+        targets: list[tuple[str, HGSmartApiClient]] = []
         for ha_device_id in target_device_ids:
             runtime = _find_device_client(hass, ha_device_id)
             if runtime is None:
@@ -383,13 +386,24 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGSmartConfigEntry) -> b
                 )
                 continue
             cloud_device_id, api_client, device_coordinator, _ = runtime
-            device_info = device_coordinator.data[cloud_device_id].get("device_info") or {}
+            device_info = (
+                (device_coordinator.data or {}).get(cloud_device_id) or {}
+            ).get("device_info") or {}
             max_portions = get_max_manual_portions(device_info)
             if not (MIN_PORTIONS <= portions <= max_portions):
                 raise HomeAssistantError(
                     f"Invalid portions {portions} for {cloud_device_id}: "
                     f"must be between {MIN_PORTIONS} and {max_portions}"
                 )
+            targets.append((cloud_device_id, api_client))
+
+        if not targets:
+            raise HomeAssistantError(
+                "None of the selected devices are HGSmart pet feeders. "
+                "Please select a device from the HGSmart integration."
+            )
+
+        for cloud_device_id, api_client in targets:
             success = await api_client.send_feed_command(cloud_device_id, portions)
 
             if not success:
@@ -401,13 +415,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGSmartConfigEntry) -> b
                 "Feed command sent successfully to %s (%d portions)",
                 cloud_device_id,
                 portions,
-            )
-            processed_any = True
-
-        if not processed_any:
-            raise HomeAssistantError(
-                "None of the selected devices are HGSmart pet feeders. "
-                "Please select a device from the HGSmart integration."
             )
 
     async def handle_set_schedule_days_service(call: ServiceCall) -> None:

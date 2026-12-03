@@ -70,10 +70,10 @@ async def async_setup_entry(
             )
 
         # SF35 lid close delay (capmode)
-        if ATTR_CAPMODE in attributes:
+        if is_sf_model(device_info) or ATTR_CAPMODE in attributes:
             entities.append(
                 HGSmartLidCloseDelayNumber(
-                    coordinator, api, device_id, device_info,
+                    coordinator, device_id, device_info,
                     entry.runtime_data.lid_prefs,
                 )
             )
@@ -142,6 +142,7 @@ class HGSmartManualFeedPortions(CoordinatorEntity, RestoreEntity, NumberEntity):
         """Return if entity is available."""
         return (
             self.coordinator.last_update_success
+            and bool(self.coordinator.data)
             and self.device_id in self.coordinator.data
         )
 
@@ -199,6 +200,7 @@ class HGSmartFoodRemainingNumber(CoordinatorEntity, NumberEntity):
         """Return if entity is available."""
         return (
             self.coordinator.last_update_success
+            and bool(self.coordinator.data)
             and self.device_id in self.coordinator.data
         )
 
@@ -250,6 +252,7 @@ class HGSmartSchedulePortions(CoordinatorEntity, NumberEntity):
         """Return if entity is available."""
         return (
             self.coordinator.last_update_success
+            and bool(self.coordinator.data)
             and self.device_id in self.coordinator.data
         )
 
@@ -259,6 +262,7 @@ class HGSmartGramsPerPortionNumber(CoordinatorEntity, RestoreEntity, NumberEntit
     """Config number entity storing kibble grams per portion locally in HA."""
 
     _attr_entity_category = EntityCategory.CONFIG
+    _attr_entity_registry_enabled_default = False
 
     def __init__(
         self,
@@ -313,6 +317,7 @@ class HGSmartGramsPerPortionNumber(CoordinatorEntity, RestoreEntity, NumberEntit
         """Return if entity is available."""
         return (
             self.coordinator.last_update_success
+            and bool(self.coordinator.data)
             and self.device_id in self.coordinator.data
         )
 
@@ -325,7 +330,6 @@ class HGSmartLidCloseDelayNumber(CoordinatorEntity, NumberEntity):
     def __init__(
         self,
         coordinator: HGSmartDataUpdateCoordinator,
-        api: HGSmartApiClient,
         device_id: str,
         device_info: dict[str, Any],
         lid_prefs: dict[str, dict[str, Any]],
@@ -333,7 +337,6 @@ class HGSmartLidCloseDelayNumber(CoordinatorEntity, NumberEntity):
         """Initialize the number entity."""
         super().__init__(coordinator)
         self._lid_prefs = lid_prefs
-        self.api = api
         self.device_id = device_id
         self._attr_unique_id = f"{device_id}_lid_close_delay"
         self._attr_name = f"{device_info['name']} Lid Close Delay"
@@ -351,52 +354,42 @@ class HGSmartLidCloseDelayNumber(CoordinatorEntity, NumberEntity):
     @property
     def native_value(self) -> int | None:
         """Return the active (or remembered) lid close delay in seconds."""
-        device_data = self.coordinator.data.get(self.device_id)
+        device_data = (self.coordinator.data or {}).get(self.device_id)
         if not device_data:
             return None
         parsed = parse_capmode((device_data.get("attributes") or {}).get(ATTR_CAPMODE))
-        if parsed and parsed["recognition"]:
+        if parsed is None:
+            return None
+        if parsed["recognition"]:
             return parsed["delay"]
         return int(self._prefs().get("delay", 1))
 
     async def async_set_native_value(self, value: float) -> None:
         """Write updated capmode delay (enables Recognition Mode if Always Open)."""
-        device_data = self.coordinator.data.get(self.device_id)
-        if not device_data:
-            raise HomeAssistantError("Device data not available")
         delay = int(value)
-        attrs = device_data.setdefault("attributes", {})
-        old_raw = attrs.get(ATTR_CAPMODE)
-        parsed = parse_capmode(old_raw)
-        prefs = self._prefs()
-        old_prefs = dict(prefs)
-        speed = (
-            parsed["speed"]
-            if parsed and parsed["recognition"] and parsed["speed"]
-            else prefs.get("speed", LID_SPEED_FAST)
+
+        def build(
+            parsed: dict[str, Any] | None, prefs: dict[str, Any]
+        ) -> tuple[str, dict[str, Any]]:
+            speed = (
+                parsed["speed"]
+                if parsed and parsed["recognition"] and parsed["speed"]
+                else prefs.get("speed", LID_SPEED_FAST)
+            )
+            return build_capmode(True, speed, delay), {"speed": speed, "delay": delay}
+
+        await self.coordinator.async_update_capmode(
+            self.device_id,
+            self._lid_prefs,
+            build,
+            "Failed to set lid close delay on device",
         )
-        new_raw = build_capmode(True, speed, delay)
-        prefs["speed"] = speed
-        prefs["delay"] = delay
-        attrs[ATTR_CAPMODE] = new_raw
-        self.coordinator.async_update_listeners()
-        try:
-            if not await self.api.set_lid_mode(self.device_id, new_raw):
-                raise HomeAssistantError("Failed to set lid close delay on device")
-        except Exception:
-            if old_raw is None:
-                attrs.pop(ATTR_CAPMODE, None)
-            else:
-                attrs[ATTR_CAPMODE] = old_raw
-            prefs.clear()
-            prefs.update(old_prefs)
-            self.coordinator.async_update_listeners()
-            raise
 
     @property
     def available(self) -> bool:
         """Return if entity is available."""
         return (
             self.coordinator.last_update_success
+            and bool(self.coordinator.data)
             and self.device_id in self.coordinator.data
         )

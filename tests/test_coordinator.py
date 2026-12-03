@@ -1,5 +1,6 @@
 """Test coordinator polling, schedule parsing and optimistic schedule writes."""
 
+import asyncio
 from copy import deepcopy
 from datetime import timedelta
 
@@ -164,3 +165,142 @@ async def test_pending_write_gives_way_to_the_cloud_after_its_ttl(
     await poll(hass, coordinator)
     assert coordinator.data[FEEDER]["schedules"][0]["portions"] == 2
     assert "still reads" in caplog.text
+
+
+async def test_non_english_locale_fetches_english_today_events(
+    hass, cloud, setup_integration
+):
+    cloud.api.locale = "it"
+    localized = [{"event": "1_1", "eventDesc": "Distribuzione 3", "createTime": "08:00"}]
+    english = [{"event": "1_1", "eventDesc": "Scheduled distribution of 3 portion(s).", "createTime": "08:00"}]
+    cloud.events_by_locale[(FEEDER, None)] = localized
+    cloud.events_by_locale[(FEEDER, "en")] = english
+
+    coordinator = await setup_integration()
+    data = coordinator.data[FEEDER]
+    assert data["today_events"]["events"] == localized
+    assert data["today_events_en"]["events"] == english
+    assert data["today_events_available"] is True
+    assert [c.kwargs for c in cloud.api.get_device_today_events.await_args_list] == [
+        {},
+        {"locale": "en"},
+    ]
+
+    cloud.api.get_device_today_events.reset_mock()
+    cloud.events_by_locale[(FEEDER, "en")] = None
+    await poll(hass, coordinator)
+    assert coordinator.data[FEEDER]["today_events_available"] is False
+
+
+async def test_english_locale_fetches_today_events_once(hass, cloud, setup_integration):
+    cloud.api.locale = "en-US"
+    cloud.events[FEEDER] = [
+        {"event": "1_1", "eventDesc": "Scheduled distribution of 2 portion(s).", "createTime": "08:00"}
+    ]
+    coordinator = await setup_integration()
+    assert coordinator.data[FEEDER]["today_events_available"] is True
+    cloud.api.get_device_today_events.assert_awaited_once_with(FEEDER)
+
+
+async def test_concurrent_capmode_updates_serialize_and_rollback(
+    hass, cloud, setup_integration
+):
+    cloud.devices[FEEDER]["type"] = "SF35"
+    cloud.attributes[FEEDER] = {"capmode": "1101"}
+    lid_prefs: dict[str, dict[str, object]] = {}
+
+    coordinator = await setup_integration()
+
+    async def slow_set_lid_mode(device, capmode):
+        await asyncio.sleep(0.01)
+        return await cloud.set_lid_mode(device, capmode)
+
+    cloud.api.set_lid_mode.side_effect = slow_set_lid_mode
+
+    await asyncio.gather(
+        coordinator.async_update_capmode(
+            FEEDER,
+            lid_prefs,
+            lambda parsed, _prefs: (f"12{parsed['delay']:02d}", {"speed": "Normal", "delay": parsed["delay"]}),
+            "fail speed",
+        ),
+        coordinator.async_update_capmode(
+            FEEDER,
+            lid_prefs,
+            lambda parsed, _prefs: ("1207" if parsed and parsed["speed"] == "Normal" else "1107", {"speed": parsed["speed"] if parsed else "Fast", "delay": 7}),
+            "fail delay",
+        ),
+    )
+    assert coordinator.data[FEEDER]["attributes"]["capmode"] == "1207"
+    assert cloud.attributes[FEEDER]["capmode"] == "1207"
+
+    cloud.api.set_lid_mode.side_effect = None
+    cloud.api.set_lid_mode.return_value = False
+    with pytest.raises(HomeAssistantError, match="fail delay"):
+        await coordinator.async_update_capmode(
+            FEEDER,
+            lid_prefs,
+            lambda _parsed, _prefs: ("1310", {"speed": "Slow", "delay": 10}),
+            "fail delay",
+        )
+    assert coordinator.data[FEEDER]["attributes"]["capmode"] == "1207"
+    assert lid_prefs[FEEDER] == {"speed": "Normal", "delay": 7}
+
+
+async def test_overlapping_poll_preserves_capmode_write_and_live_rollback(
+    hass, cloud, setup_integration
+):
+    cloud.devices[FEEDER]["type"] = "SF35"
+    cloud.attributes[FEEDER] = {"capmode": "1101"}
+    lid_prefs: dict[str, dict[str, object]] = {}
+    coordinator = await setup_integration()
+
+    write_started = asyncio.Event()
+    allow_finish = asyncio.Event()
+    fail_write = False
+
+    async def gated_set_lid_mode(device, capmode):
+        write_started.set()
+        await allow_finish.wait()
+        if fail_write:
+            return False
+        return await cloud.set_lid_mode(device, capmode)
+
+    cloud.api.set_lid_mode.side_effect = gated_set_lid_mode
+
+    write_task = asyncio.create_task(
+        coordinator.async_update_capmode(
+            FEEDER,
+            lid_prefs,
+            lambda _parsed, _prefs: ("1207", {"speed": "Normal", "delay": 7}),
+            "fail lid",
+        )
+    )
+    await write_started.wait()
+    # Poll completes while write is in flight and replaces coordinator.data[FEEDER]
+    await poll(hass, coordinator)
+    assert coordinator.data[FEEDER]["attributes"]["capmode"] == "1207"
+    allow_finish.set()
+    await write_task
+    assert coordinator.data[FEEDER]["attributes"]["capmode"] == "1207"
+
+    # Now verify rollback still mutates the newly replaced live coordinator dict
+    cloud.attributes[FEEDER]["capmode"] = "1207"
+    write_started.clear()
+    allow_finish.clear()
+    fail_write = True
+    failed_task = asyncio.create_task(
+        coordinator.async_update_capmode(
+            FEEDER,
+            lid_prefs,
+            lambda _parsed, _prefs: ("1312", {"speed": "Slow", "delay": 12}),
+            "fail lid",
+        )
+    )
+    await write_started.wait()
+    await poll(hass, coordinator)
+    allow_finish.set()
+    with pytest.raises(HomeAssistantError, match="fail lid"):
+        await failed_task
+    assert coordinator.data[FEEDER]["attributes"]["capmode"] == "1207"
+    assert lid_prefs[FEEDER] == {"speed": "Normal", "delay": 7}

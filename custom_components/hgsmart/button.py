@@ -11,7 +11,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .api import HGSmartApiClient
 from .const import ATTR_CAPSTATUS, MIN_PORTIONS
 from .coordinator import HGSmartConfigEntry, HGSmartDataUpdateCoordinator
-from .helpers import get_device_info, get_max_manual_portions
+from .helpers import get_device_info, get_max_manual_portions, is_sf_model
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -39,7 +39,7 @@ async def async_setup_entry(
             )
         )
         entities.append(HGSmartResetDesiccantButton(coordinator, api, device_id, device_info))
-        if ATTR_CAPSTATUS in attributes:
+        if is_sf_model(device_info) or ATTR_CAPSTATUS in attributes:
             entities.append(HGSmartOpenLidButton(coordinator, api, device_id, device_info))
             entities.append(HGSmartCloseLidButton(coordinator, api, device_id, device_info))
 
@@ -72,7 +72,7 @@ class HGSmartFeedButton(CoordinatorEntity, ButtonEntity):
         """Handle the button press."""
         # Get portions from the manual feed portions entity
         portions = self._manual_feed_portions.get(self.device_id, 1)
-        device_data = self.coordinator.data.get(self.device_id) or {}
+        device_data = (self.coordinator.data or {}).get(self.device_id) or {}
         device_info = device_data.get("device_info") or self._device_info
         max_portions = get_max_manual_portions(device_info)
         if not (MIN_PORTIONS <= portions <= max_portions):
@@ -168,7 +168,7 @@ class _HGSmartLidButton(CoordinatorEntity, ButtonEntity):
         action = "open" if self._open_lid else "close"
         if not await self.api.set_lid_open(self.device_id, self._open_lid):
             raise HomeAssistantError(f"Failed to {action} lid on device")
-        attrs = (self.coordinator.data.get(self.device_id) or {}).get("attributes")
+        attrs = ((self.coordinator.data or {}).get(self.device_id) or {}).get("attributes")
         if isinstance(attrs, dict):
             attrs[ATTR_CAPSTATUS] = "1" if self._open_lid else "0"
             self.coordinator.async_update_listeners()
@@ -178,6 +178,7 @@ class _HGSmartLidButton(CoordinatorEntity, ButtonEntity):
         """Return if entity is available."""
         return (
             self.coordinator.last_update_success
+            and bool(self.coordinator.data)
             and self.device_id in self.coordinator.data
         )
 
