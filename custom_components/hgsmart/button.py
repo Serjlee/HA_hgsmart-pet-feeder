@@ -72,7 +72,7 @@ class HGSmartFeedButton(CoordinatorEntity, ButtonEntity):
         """Handle the button press."""
         # Get portions from the manual feed portions entity
         portions = self._manual_feed_portions.get(self.device_id, 1)
-        device_data = (self.coordinator.data or {}).get(self.device_id) or {}
+        device_data = self.coordinator.data.get(self.device_id) or {}
         device_info = device_data.get("device_info") or self._device_info
         max_portions = get_max_manual_portions(device_info)
         if not (MIN_PORTIONS <= portions <= max_portions):
@@ -168,7 +168,7 @@ class _HGSmartLidButton(CoordinatorEntity, ButtonEntity):
         action = "open" if self._open_lid else "close"
         if not await self.api.set_lid_open(self.device_id, self._open_lid):
             raise HomeAssistantError(f"Failed to {action} lid on device")
-        attrs = ((self.coordinator.data or {}).get(self.device_id) or {}).get("attributes")
+        attrs = (self.coordinator.data.get(self.device_id) or {}).get("attributes")
         if isinstance(attrs, dict):
             attrs[ATTR_CAPSTATUS] = "1" if self._open_lid else "0"
             self.coordinator.async_update_listeners()
@@ -178,7 +178,6 @@ class _HGSmartLidButton(CoordinatorEntity, ButtonEntity):
         """Return if entity is available."""
         return (
             self.coordinator.last_update_success
-            and bool(self.coordinator.data)
             and self.device_id in self.coordinator.data
         )
 

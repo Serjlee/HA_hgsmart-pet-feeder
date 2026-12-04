@@ -166,7 +166,7 @@ class HGSmartDataUpdateCoordinator(DataUpdateCoordinator):
         change is rolled back if the write fails.
         """
         async with self.get_schedule_lock(device_id):
-            device_data = (self.data or {}).get(device_id)
+            device_data = self.data.get(device_id)
             if not device_data:
                 raise HomeAssistantError(f"Device {device_id} is not loaded")
             name = device_data["device_info"].get("name", device_id)

@@ -143,7 +143,6 @@ class HGSmartManualFeedPortions(CoordinatorEntity, RestoreEntity, NumberEntity):
         """Return if entity is available."""
         return (
             self.coordinator.last_update_success
-            and bool(self.coordinator.data)
             and self.device_id in self.coordinator.data
         )
 
@@ -201,7 +200,6 @@ class HGSmartFoodRemainingNumber(CoordinatorEntity, NumberEntity):
         """Return if entity is available."""
         return (
             self.coordinator.last_update_success
-            and bool(self.coordinator.data)
             and self.device_id in self.coordinator.data
         )
 
@@ -253,7 +251,6 @@ class HGSmartSchedulePortions(CoordinatorEntity, NumberEntity):
         """Return if entity is available."""
         return (
             self.coordinator.last_update_success
-            and bool(self.coordinator.data)
             and self.device_id in self.coordinator.data
         )
 
@@ -318,7 +315,6 @@ class HGSmartGramsPerPortionNumber(CoordinatorEntity, RestoreEntity, NumberEntit
         """Return if entity is available."""
         return (
             self.coordinator.last_update_success
-            and bool(self.coordinator.data)
             and self.device_id in self.coordinator.data
         )
 
@@ -355,7 +351,7 @@ class HGSmartLidCloseDelayNumber(CoordinatorEntity, NumberEntity):
     @property
     def native_value(self) -> int | None:
         """Return the active (or remembered) lid close delay in seconds."""
-        device_data = (self.coordinator.data or {}).get(self.device_id)
+        device_data = self.coordinator.data.get(self.device_id)
         if not device_data:
             return None
         parsed = parse_capmode((device_data.get("attributes") or {}).get(ATTR_CAPMODE))
@@ -392,6 +388,5 @@ class HGSmartLidCloseDelayNumber(CoordinatorEntity, NumberEntity):
         """Return if entity is available."""
         return (
             self.coordinator.last_update_success
-            and bool(self.coordinator.data)
             and self.device_id in self.coordinator.data
         )

@@ -386,9 +386,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGSmartConfigEntry) -> b
                 )
                 continue
             cloud_device_id, api_client, device_coordinator, _ = runtime
-            device_info = (
-                (device_coordinator.data or {}).get(cloud_device_id) or {}
-            ).get("device_info") or {}
+            device_info = device_coordinator.data[cloud_device_id]["device_info"]
             max_portions = get_max_manual_portions(device_info)
             if not (MIN_PORTIONS <= portions <= max_portions):
                 raise HomeAssistantError(

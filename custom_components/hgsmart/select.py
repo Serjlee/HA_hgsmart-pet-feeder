@@ -171,7 +171,7 @@ class _HGSmartLidSelectBase(CoordinatorEntity, SelectEntity):
         return self._lid_prefs.setdefault(self.device_id, {})
 
     def _parsed_capmode(self) -> dict[str, Any] | None:
-        device_data = (self.coordinator.data or {}).get(self.device_id) or {}
+        device_data = self.coordinator.data.get(self.device_id) or {}
         attrs = device_data.get("attributes") or {}
         return parse_capmode(attrs.get(ATTR_CAPMODE))
 
@@ -180,7 +180,6 @@ class _HGSmartLidSelectBase(CoordinatorEntity, SelectEntity):
         """Return if entity is available."""
         return (
             self.coordinator.last_update_success
-            and bool(self.coordinator.data)
             and self.device_id in self.coordinator.data
         )
 
@@ -311,7 +310,7 @@ class HGSmartMealCallSelect(CoordinatorEntity, SelectEntity):
     @property
     def current_option(self) -> str | None:
         """Return Mute or 1x-3x from device status / attributes."""
-        device_data = (self.coordinator.data or {}).get(self.device_id)
+        device_data = self.coordinator.data.get(self.device_id)
         if not device_data:
             return None
         raw = _read_choosevoice_raw(device_data)
@@ -342,6 +341,5 @@ class HGSmartMealCallSelect(CoordinatorEntity, SelectEntity):
         """Return if entity is available."""
         return (
             self.coordinator.last_update_success
-            and bool(self.coordinator.data)
             and self.device_id in self.coordinator.data
         )
