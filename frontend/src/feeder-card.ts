@@ -16,10 +16,11 @@ interface HomeAssistant {
   formatEntityState(stateObj: HassEntity): string;
 }
 
-const SECTIONS = ["feed", "supplies", "lid", "schedule", "today", "events", "settings"] as const;
+const SECTIONS = ["feed", "progress", "supplies", "lid", "schedule", "today", "events", "settings"] as const;
 type Section = (typeof SECTIONS)[number];
 const SECTION_LABELS: Record<Section, string> = {
   feed: "Manual feed",
+  progress: "Daily progress",
   supplies: "Food and desiccant",
   lid: "Lid (SF35)",
   schedule: "Schedule",
@@ -27,7 +28,7 @@ const SECTION_LABELS: Record<Section, string> = {
   events: "Today's events",
   settings: "Settings",
 };
-const DEFAULT_SECTIONS: Section[] = ["feed", "supplies", "schedule"];
+const DEFAULT_SECTIONS: Section[] = ["feed", "progress", "supplies", "schedule"];
 
 interface CardConfig {
   device_id: string;
@@ -213,6 +214,7 @@ class HGSmartFeederCard extends LitElement {
       schedule: () => this._schedule(),
       today: () => this._today(),
       events: () => this._events(),
+      progress: () => this._progress(),
       lid: () => this._lid(),
       settings: () => this._settings(),
     };
@@ -359,13 +361,21 @@ class HGSmartFeederCard extends LitElement {
     this._call("button", "press", "feed");
   }
 
-  private _schedule() {
-    const slots = Object.keys(this._keys!)
+  private _slots() {
+    return Object.keys(this._keys!)
       .map((k) => /^schedule_(\d+)_time$/.exec(k)?.[1])
       .filter((s): s is string => s !== undefined)
       .sort((a, b) => Number(a) - Number(b));
+  }
+
+  private _activeSlots() {
+    return this._slots().filter((slot) => this._state(`schedule_${slot}_enabled`)?.state === "on");
+  }
+
+  private _schedule() {
+    const slots = this._slots();
     if (!slots.length) return nothing;
-    const active = slots.filter((slot) => this._state(`schedule_${slot}_enabled`)?.state === "on");
+    const active = this._activeSlots();
     const next = this._nextMeal(active);
     const toggle = () => (this._scheduleOpen = !this._scheduleOpen);
     return html`<div class="row schedule">
@@ -373,7 +383,7 @@ class HGSmartFeederCard extends LitElement {
           <ha-icon icon="mdi:calendar-clock"></ha-icon>
           <span>Schedule <span class="muted">· ${active.length} active</span></span>
         </button>
-        ${next ? html`<span class="pill">${next}</span>` : nothing}
+        ${next ? html`<span class="pill">${next.time} · ${next.when}</span>` : nothing}
         <button class="action" aria-expanded=${String(!!this._scheduleOpen)} @click=${toggle}>
           ${this._scheduleOpen ? "Done" : "Edit"}
         </button>
@@ -400,12 +410,12 @@ class HGSmartFeederCard extends LitElement {
     if (!next) return undefined;
     const time = next.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
     if (next.toDateString() !== now.toDateString()) {
-      return `${next.toLocaleDateString([], { weekday: "short" })} ${time}`;
+      return { time, when: next.toLocaleDateString([], { weekday: "short" }) };
     }
     // ponytail: only refreshes when Home Assistant pushes a state change
     const minutes = Math.ceil((next.getTime() - now.getTime()) / 60000);
     const hours = Math.floor(minutes / 60);
-    return `${time} · in ${hours ? `${hours}h ` : ""}${minutes % 60}m`;
+    return { time, when: `in ${hours ? `${hours}h ` : ""}${minutes % 60}m` };
   }
 
   private _meals(slots: string[]) {
@@ -475,6 +485,84 @@ class HGSmartFeederCard extends LitElement {
     return STAT_LABELS[key].replace(/^(Left|Right)/, (side) =>
       side === "Left" ? bowls.left || side : bowls.right || side,
     );
+  }
+
+  // Today's portions against the meals planned for today, like the prototype in issue #23
+  private _progress() {
+    const dispensed = this._state("today_portions");
+    if (!dispensed) {
+      return html`<h3>Daily progress</h3>
+        <p class="note">
+          Enable the <b>Today's Dispensed Portions</b> sensor to follow today's food.
+          <button class="link" @click=${this._openDevice}>Open device</button>
+        </p>`;
+    }
+    const weekday = WEEKDAYS[(new Date().getDay() + 6) % 7];
+    const meals = this._activeSlots()
+      .map((slot) => ({
+        time: this._state(`schedule_${slot}_time`)?.state ?? "",
+        portions: Number(this._state(`schedule_${slot}_portions`)?.state) || 0,
+        days: this._state(`schedule_${slot}_enabled`)?.attributes.days as string[] | undefined,
+      }))
+      .filter((m) => m.time.includes(":") && m.portions && (!m.days || m.days.includes(weekday)))
+      .sort((a, b) => a.time.localeCompare(b.time));
+    const done = Number(dispensed.state) || 0;
+    const planned = meals.reduce((sum, m) => sum + m.portions, 0);
+    // Fill meals in time order; manual feeds count towards the next unfilled one
+    let left = done;
+    const fills = meals.map((m) => {
+      const filled = Math.min(left, m.portions);
+      left -= filled;
+      return (filled / m.portions) * 100;
+    });
+    const grams = this._state("today_food_dispensed");
+    const perPortion = Number(this._state("grams_per_portion")?.state);
+    const next = this._nextMeal(this._activeSlots());
+    return html`<h3>Daily progress</h3>
+      <div class="progress">
+        <div class="segments" style="grid-template-columns: ${meals.map((m) => `${m.portions}fr`).join(" ") || "1fr"}">
+          ${meals.length
+            ? meals.map(
+                (m, i) => html`<div class="segment" title="${m.time.slice(0, 5)} · ${m.portions} portions">
+                  <span style="width: ${fills[i]}%"></span>
+                </div>`,
+              )
+            : html`<div class="segment"><span style="width: ${done ? 100 : 0}%"></span></div>`}
+        </div>
+        <div class="kpis">
+          <button class="kpi" @click=${() => this._moreInfo("today_portions")}>
+            <span class="kpi-value">${done}${planned ? html`<small>/${planned}</small>` : nothing}</span>
+            <span class="kpi-label">Portions</span>
+          </button>
+          ${grams && perPortion
+            ? html`<button class="kpi" @click=${() => this._moreInfo("today_food_dispensed")}>
+                <span class="kpi-value">
+                  ${Math.round(Number(grams.state))}${planned
+                    ? html`<small>/${Math.round(planned * perPortion)}</small>`
+                    : nothing}
+                  <small>g</small>
+                </span>
+                <span class="kpi-label">Grams</span>
+              </button>`
+            : nothing}
+          <button class="kpi" @click=${() => (this._scheduleOpen = true)}>
+            <span class="kpi-value">${next?.time ?? "–"}</span>
+            <span class="kpi-label">${next ? `Next meal ${next.when}` : "No meals planned"}</span>
+          </button>
+        </div>
+        ${grams && perPortion
+          ? nothing
+          : html`<p class="note">
+              Enable <b>Grams per Portion</b> and <b>Today's Food Dispensed</b> to see grams.
+              <button class="link" @click=${this._openDevice}>Open device</button>
+            </p>`}
+      </div>`;
+  }
+
+  // Disabled entities only show on the device page, where they can be enabled
+  private _openDevice() {
+    history.pushState(null, "", `/config/devices/device/${this._config.device_id}`);
+    window.dispatchEvent(new CustomEvent("location-changed"));
   }
 
   private _lid() {

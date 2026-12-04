@@ -206,6 +206,60 @@ h3 {
   font-weight: 500;
 }
 
+/* Daily progress */
+.progress {
+  display: grid;
+  gap: 10px;
+}
+.segments {
+  display: grid;
+  gap: 4px;
+}
+.segment {
+  height: 10px;
+  border-radius: 5px;
+  background: var(--divider-color);
+  overflow: hidden;
+}
+.segment span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--primary-color);
+}
+.kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(80px, 1fr));
+  gap: 8px;
+}
+.kpi {
+  display: grid;
+  gap: 2px;
+  padding: 4px;
+  border-radius: 8px;
+  text-align: center;
+}
+.kpi-value {
+  font-size: 1.3em;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.kpi-value small {
+  margin-left: 2px;
+  font-size: 0.65em;
+  font-weight: 400;
+  color: var(--secondary-text-color);
+}
+.kpi-label {
+  font-size: 0.75em;
+  color: var(--secondary-text-color);
+}
+.note {
+  margin: 0;
+  font-size: 0.875em;
+  color: var(--secondary-text-color);
+}
+
 /* Schedule */
 .row {
   display: flex;

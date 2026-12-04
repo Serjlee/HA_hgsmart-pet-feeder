@@ -89,7 +89,7 @@ Everything else is optional and can also be set from the card editor:
 | --- | --- |
 | `title` | Replaces the device name in the header |
 | `icon` | Header icon, `mdi:paw` by default |
-| `sections` | Sections to show, in order: `feed`, `supplies`, `lid` (SF35), `schedule`, `today`, `events`, `settings`. Defaults to `feed`, `supplies` and `schedule` |
+| `sections` | Sections to show, in order: `feed`, `progress`, `supplies`, `lid` (SF35), `schedule`, `today`, `events`, `settings`. Defaults to `feed`, `progress`, `supplies` and `schedule` |
 | `confirm_feed` | `true` to require a second tap on Feed within 3 seconds |
 | `bowls` | Names for two-bowl feeders, e.g. `{left: Luna, right: Milo}`, shown in today's stats |
 
