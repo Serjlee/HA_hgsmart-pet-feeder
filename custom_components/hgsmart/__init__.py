@@ -11,6 +11,7 @@ from typing import Any
 from homeassistant.components.frontend import add_extra_js_url
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.components.lovelace.const import LOVELACE_DATA, MODE_STORAGE
+from homeassistant.components.lovelace.resources import ResourceStorageCollection
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_USERNAME, Platform
 from homeassistant.core import HomeAssistant, ServiceCall
@@ -28,6 +29,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.setup import async_setup_component
+from homeassistant.util.hass_dict import HassKey
 import voluptuous as vol
 
 from .api import HGSmartApiClient, HGSmartConnectionError
@@ -106,6 +108,8 @@ CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 CARD_URL = f"/{DOMAIN}/feeder-card.js"
 CARD_PATH = Path(__file__).parent / "feeder-card.dist.js"
+# Set when the card is loaded as a dashboard resource, which each entry ensures
+CARD_RESOURCE_URL: HassKey[str] = HassKey(f"{DOMAIN}_card_resource_url")
 
 PLATFORMS: list[Platform] = [
     Platform.SENSOR,
@@ -287,31 +291,47 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         [StaticPathConfig(CARD_URL, str(CARD_PATH), True)]
     )
     url = f"{CARD_URL}?v={hashlib.sha1(card).hexdigest()[:8]}"
-    if not await _async_register_card_resource(hass, url):
+    if _card_resources(hass) is None:
         add_extra_js_url(hass, url)
+    else:
+        hass.data[CARD_RESOURCE_URL] = url
     return True
 
 
-async def _async_register_card_resource(hass: HomeAssistant, url: str) -> bool:
-    """Load the card as a dashboard resource, so it runs after the frontend.
+def _card_resources(hass: HomeAssistant) -> ResourceStorageCollection | None:
+    """Return the dashboard resources, when they're stored in the UI.
 
-    An extra JS url is imported alongside the frontend's own bundles: when the
-    card wins that race, its element is defined before the frontend sets up its
-    custom element registry and is lost, so the card editor can't find it.
-    Resources can only be added this way when they're stored in the UI.
+    The card is loaded as one of them so it runs after the frontend. An extra
+    JS url is imported alongside the frontend's own bundles: when the card wins
+    that race, its element is defined before the frontend sets up its custom
+    element registry and is lost, so the card editor can't find it.
     """
     lovelace = hass.data.get(LOVELACE_DATA)
     if lovelace is None or lovelace.resource_mode != MODE_STORAGE:
-        return False
-    resources = lovelace.resources
+        return None
+    return lovelace.resources
+
+
+async def _async_add_card_resource(hass: HomeAssistant, url: str) -> None:
+    """Add the card to the dashboard resources, or update its version."""
+    resources = _card_resources(hass)
     await resources.async_get_info()  # Loads the stored resources
     for item in resources.async_items():
         if item["url"].split("?")[0] == CARD_URL:
             if item["url"] != url:
                 await resources.async_update_item(item["id"], {"url": url})
-            return True
+            return
     await resources.async_create_item({"res_type": "module", "url": url})
-    return True
+
+
+async def _async_remove_card_resource(hass: HomeAssistant) -> None:
+    """Remove the card from the dashboard resources."""
+    if (resources := _card_resources(hass)) is None:
+        return
+    await resources.async_get_info()
+    for item in list(resources.async_items()):
+        if item["url"].split("?")[0] == CARD_URL:
+            await resources.async_delete_item(item["id"])
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: HGSmartConfigEntry) -> bool:
@@ -390,6 +410,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGSmartConfigEntry) -> b
         )
 
     _async_cleanup_retired_entities(hass, coordinator)
+
+    if card_url := hass.data.get(CARD_RESOURCE_URL):
+        await _async_add_card_resource(hass, card_url)
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
@@ -657,5 +680,8 @@ async def async_reload_entry(hass: HomeAssistant, entry: HGSmartConfigEntry) -> 
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Remove saved timezone compensation state with the config entry."""
+    """Clean up the stored state of a removed config entry."""
     await schedule_offset_store(hass, entry.entry_id).async_remove()
+    # The entry is already gone from the list: remove the card with the last one
+    if not hass.config_entries.async_entries(DOMAIN):
+        await _async_remove_card_resource(hass)
