@@ -22,6 +22,7 @@ from .const import (
 )
 from .coordinator import HGSmartConfigEntry, HGSmartDataUpdateCoordinator
 from .helpers import (
+    async_set_capmode,
     build_capmode,
     get_device_info,
     get_max_manual_portions,
@@ -378,7 +379,8 @@ class HGSmartLidCloseDelayNumber(CoordinatorEntity, NumberEntity):
             )
             return build_capmode(True, speed, delay), {"speed": speed, "delay": delay}
 
-        await self.coordinator.async_update_capmode(
+        await async_set_capmode(
+            self.coordinator,
             self.device_id,
             self._lid_prefs,
             build,

@@ -4,7 +4,6 @@ from typing import Any
 from homeassistant.components.select import SelectEntity
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
@@ -22,7 +21,14 @@ from .const import (
     SF_MEAL_CALL_OPTIONS,
 )
 from .coordinator import HGSmartConfigEntry, HGSmartDataUpdateCoordinator
-from .helpers import build_capmode, get_device_info, is_sf_model, parse_capmode
+from .helpers import (
+    async_set_capmode,
+    build_capmode,
+    get_device_info,
+    is_sf_model,
+    parse_capmode,
+)
+
 
 def _read_choosevoice_raw(device_data: dict[str, Any]) -> str | None:
     """Read meal-call voice flag from device status first, then attribute payload."""
@@ -37,40 +43,6 @@ def _read_choosevoice_raw(device_data: dict[str, Any]) -> str | None:
         if val is not None:
             return str(val).strip()
     return None
-
-
-def _write_choosevoice_optimistic(device_data: dict[str, Any], value: str) -> None:
-    """Mirror new voice value into status and attributes for instant UI feedback."""
-    attrs = device_data.setdefault("attributes", {})
-    attrs[ATTR_CHOOSEVOICE] = value
-    info = device_data.setdefault("device_info", {})
-    info[ATTR_CHOOSEVOICE] = value
-
-
-def _snapshot_choosevoice_keys(device_data: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Copy current choosevoice-related keys from attributes and device status."""
-    attrs = device_data.get("attributes") or {}
-    attr_keys = {k: attrs[k] for k in attrs if k == ATTR_CHOOSEVOICE}
-    info = device_data.get("device_info") or {}
-    info_keys = {k: info[k] for k in info if k == ATTR_CHOOSEVOICE}
-    return (attr_keys, info_keys)
-
-
-def _restore_choosevoice_keys(
-    device_data: dict[str, Any],
-    attr_keys: dict[str, Any],
-    info_keys: dict[str, Any],
-) -> None:
-    """Restore attributes and device_info choosevoice keys to a prior snapshot."""
-    attrs = device_data.setdefault("attributes", {})
-    if ATTR_CHOOSEVOICE in attrs and ATTR_CHOOSEVOICE not in attr_keys:
-        attrs.pop(ATTR_CHOOSEVOICE, None)
-    attrs.update(attr_keys)
-
-    info = device_data.setdefault("device_info", {})
-    if ATTR_CHOOSEVOICE in info and ATTR_CHOOSEVOICE not in info_keys:
-        info.pop(ATTR_CHOOSEVOICE, None)
-    info.update(info_keys)
 
 
 async def async_setup_entry(
@@ -152,23 +124,13 @@ class HGSmartMealCallSoundSelect(CoordinatorEntity, SelectEntity):
             raise ValueError(f"Invalid option: {option}")
 
         custom = option == MEAL_CALL_OPTION_CUSTOM
-        device_data = self.coordinator.data.get(self.device_id)
-        if not device_data:
-            raise HomeAssistantError("Device data not available")
-
-        new_val = "1" if custom else "0"
-        snap_attr, snap_info = _snapshot_choosevoice_keys(device_data)
-        _write_choosevoice_optimistic(device_data, new_val)
-        self.async_write_ha_state()
-
-        try:
-            success = await self.api.set_meal_call_sound_mode(self.device_id, custom)
-            if not success:
-                raise HomeAssistantError("Failed to set meal call sound on device")
-        except Exception:
-            _restore_choosevoice_keys(device_data, snap_attr, snap_info)
-            self.async_write_ha_state()
-            raise
+        await self.coordinator.async_write_attribute(
+            self.device_id,
+            ATTR_CHOOSEVOICE,
+            lambda _current: "1" if custom else "0",
+            lambda _value: self.api.set_meal_call_sound_mode(self.device_id, custom),
+            "Failed to set meal call sound on device",
+        )
 
         await self.coordinator.async_request_refresh()
 
@@ -263,8 +225,8 @@ class HGSmartLidModeSelect(_HGSmartLidSelectBase):
             delay = int(prefs.get("delay", 1))
             return build_capmode(True, speed, delay), {"speed": speed, "delay": delay}
 
-        await self.coordinator.async_update_capmode(
-            self.device_id, self._lid_prefs, build, "Failed to set lid mode on device"
+        await async_set_capmode(
+            self.coordinator, self.device_id, self._lid_prefs, build, "Failed to set lid mode on device"
         )
 
 
@@ -311,7 +273,8 @@ class HGSmartLidCloseSpeedSelect(_HGSmartLidSelectBase):
             )
             return build_capmode(True, option, delay), {"speed": option, "delay": delay}
 
-        await self.coordinator.async_update_capmode(
+        await async_set_capmode(
+            self.coordinator,
             self.device_id,
             self._lid_prefs,
             build,
@@ -366,24 +329,13 @@ class HGSmartMealCallSelect(CoordinatorEntity, SelectEntity):
         """Set SF35 meal-call mute or play count."""
         if option not in self._attr_options:
             raise ValueError(f"Invalid option: {option}")
-        async with self.coordinator.get_voice_lock(self.device_id):
-            device_data = (self.coordinator.data or {}).get(self.device_id)
-            if not device_data:
-                raise HomeAssistantError("Device data not available")
-
-            count = SF_MEAL_CALL_OPTIONS.index(option)
-            attr_keys, info_keys = _snapshot_choosevoice_keys(device_data)
-            _write_choosevoice_optimistic(device_data, str(count))
-            self.async_write_ha_state()
-
-            try:
-                if not await self.api.set_voice_play_count(self.device_id, count):
-                    raise HomeAssistantError("Failed to update meal call setting on device")
-            except Exception:
-                if (current := (self.coordinator.data or {}).get(self.device_id)) is not None:
-                    _restore_choosevoice_keys(current, attr_keys, info_keys)
-                self.async_write_ha_state()
-                raise
+        await self.coordinator.async_write_attribute(
+            self.device_id,
+            ATTR_CHOOSEVOICE,
+            lambda _current: str(SF_MEAL_CALL_OPTIONS.index(option)),
+            lambda value: self.api.set_voice_play_count(self.device_id, int(value)),
+            "Failed to update meal call setting on device",
+        )
 
     @property
     def available(self) -> bool:

@@ -1,6 +1,7 @@
 """Data update coordinator for HGSmart Pet Feeder."""
 import asyncio
-from collections.abc import Callable
+from collections import defaultdict
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 import logging
 from datetime import timedelta
@@ -14,7 +15,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .api import HGSmartApiClient, HGSmartAuthError
-from .const import ATTR_CAPMODE, DOMAIN
+from .const import ATTR_CAPMODE, ATTR_CHOOSEVOICE, DOMAIN
 from .helpers import (
     build_plan_value,
     get_schedule_slot_count,
@@ -23,7 +24,6 @@ from .helpers import (
     is_sf_model,
     is_supported_model,
     local_days_to_mask,
-    parse_capmode,
     parse_plan_value,
     parse_today_dispensed,
 )
@@ -38,6 +38,31 @@ _LOGGER = logging.getLogger(__name__)
 # keep the written slot instead of the stale one; otherwise the next write to
 # the same slot is built from old data and undoes the previous change.
 PENDING_SCHEDULE_TTL = 60
+
+# Write kinds that polls must not overwrite while in flight or just written
+SCHEDULE = "schedule"
+OPTIMISTIC_ATTRIBUTES = (ATTR_CAPMODE, ATTR_CHOOSEVOICE)
+
+# The device list also reports some attributes (choosevoice), so keep both in step
+_ATTRIBUTE_SECTIONS = ("attributes", "device_info")
+
+
+def _attribute_values(device_data: dict[str, Any], key: str) -> dict[str, Any]:
+    return {
+        section: device_data[section][key]
+        for section in _ATTRIBUTE_SECTIONS
+        if key in device_data[section]
+    }
+
+
+def _set_attribute_values(
+    device_data: dict[str, Any], key: str, values: dict[str, Any]
+) -> None:
+    for section in _ATTRIBUTE_SECTIONS:
+        if section in values:
+            device_data[section][key] = values[section]
+        else:
+            device_data[section].pop(key, None)
 
 
 def _merge_schedule_snapshot(
@@ -75,77 +100,57 @@ class HGSmartDataUpdateCoordinator(DataUpdateCoordinator):
         )
         self.api = api
         self.schedule_offsets: HGSmartScheduleOffsets | None = None
-        self._schedule_locks: dict[str, asyncio.Lock] = {}
-        self._capmode_locks: dict[str, asyncio.Lock] = {}
-        self._voice_locks: dict[str, asyncio.Lock] = {}
-        self._schedule_revisions: dict[str, int] = {}
-        self._capmode_revisions: dict[str, int] = {}
+        self._locks: defaultdict[tuple[str, str], asyncio.Lock] = defaultdict(asyncio.Lock)
+        self._revisions: defaultdict[tuple[str, str], int] = defaultdict(int)
         self._warned_unsupported: set[str] = set()
         self._pending_schedules: dict[tuple[str, int], tuple[float, dict[str, Any]]] = {}
 
     def get_schedule_lock(self, device_id: str) -> asyncio.Lock:
         """Serialize schedule writes against the device's shared snapshot."""
-        if device_id not in self._schedule_locks:
-            self._schedule_locks[device_id] = asyncio.Lock()
-        return self._schedule_locks[device_id]
+        return self._locks[(device_id, SCHEDULE)]
 
-    def get_capmode_lock(self, device_id: str) -> asyncio.Lock:
-        """Serialize SF35 lid capmode writes against the device's shared state."""
-        if device_id not in self._capmode_locks:
-            self._capmode_locks[device_id] = asyncio.Lock()
-        return self._capmode_locks[device_id]
+    def _written_since(self, device_id: str, kind: str, revision: int) -> bool:
+        """Return whether a write of this kind ran or is running since revision."""
+        key = (device_id, kind)
+        return self._revisions[key] != revision or self._locks[key].locked()
 
-    def get_voice_lock(self, device_id: str) -> asyncio.Lock:
-        """Serialize SF35 meal-call voice writes against the device's shared state."""
-        if device_id not in self._voice_locks:
-            self._voice_locks[device_id] = asyncio.Lock()
-        return self._voice_locks[device_id]
-
-    def _advance_capmode_revision(self, device_id: str) -> None:
-        self._capmode_revisions[device_id] = self._capmode_revisions.get(device_id, 0) + 1
-
-    async def async_update_capmode(
+    async def async_write_attribute(
         self,
         device_id: str,
-        lid_prefs: dict[str, dict[str, Any]],
-        build_update: Callable[
-            [dict[str, Any] | None, dict[str, Any]], tuple[str, dict[str, Any]]
-        ],
+        key: str,
+        update: Callable[[Any], str],
+        send: Callable[[str], Awaitable[bool]],
         error_msg: str,
     ) -> None:
-        """Apply a serialized optimistic capmode update and roll back on failure."""
-        async with self.get_capmode_lock(device_id):
-            device_data = (self.data or {}).get(device_id)
-            if not device_data:
-                raise HomeAssistantError("Device data not available")
-            attrs = device_data.setdefault("attributes", {})
-            old_raw = attrs.get(ATTR_CAPMODE)
-            parsed = parse_capmode(old_raw)
-            prefs = lid_prefs.setdefault(device_id, {})
-            old_prefs = dict(prefs)
+        """Optimistically set an attribute to update(current) and send it.
 
-            new_raw, new_prefs = build_update(parsed, old_prefs)
-            prefs.clear()
-            prefs.update(new_prefs)
-            attrs[ATTR_CAPMODE] = new_raw
-            self._advance_capmode_revision(device_id)
+        The change is rolled back if the write fails. Polls that overlap the
+        write keep the local value.
+        """
+        lock_key = (device_id, key)
+        async with self._locks[lock_key]:
+            device_data = self.data.get(device_id)
+            if not device_data:
+                raise HomeAssistantError(f"Device {device_id} is not loaded")
+            old = _attribute_values(device_data, key)
+            value = update(device_data["attributes"].get(key))
+            _set_attribute_values(
+                device_data, key, dict.fromkeys(old, value) | {"attributes": value}
+            )
+            self._revisions[lock_key] += 1
             self.async_update_listeners()
             try:
-                if not await self.api.set_lid_mode(device_id, new_raw):
+                if not await send(value):
                     raise HomeAssistantError(error_msg)
             except Exception:
-                # Re-fetch live device dict in case an overlapping poll replaced it
-                if (current := (self.data or {}).get(device_id)) is not None:
-                    current_attrs = current.setdefault("attributes", {})
-                    if old_raw is None:
-                        current_attrs.pop(ATTR_CAPMODE, None)
-                    else:
-                        current_attrs[ATTR_CAPMODE] = old_raw
-                prefs.clear()
-                prefs.update(old_prefs)
-                self._advance_capmode_revision(device_id)
+                # A poll may have replaced the device dict meanwhile
+                if (current := self.data.get(device_id)) is not None:
+                    _set_attribute_values(current, key, old)
                 self.async_update_listeners()
                 raise
+            finally:
+                # Polls that started during the write may have read the old value
+                self._revisions[lock_key] += 1
 
     async def async_update_schedule(
         self,
@@ -195,7 +200,7 @@ class HGSmartDataUpdateCoordinator(DataUpdateCoordinator):
 
             # Keep the raw plan consistent with the optimistic schedule. A
             # concurrent poll may have replaced the containing device dict.
-            self._advance_schedule_revision(device_id)
+            self._revisions[(device_id, SCHEDULE)] += 1
             if (current := self.data.get(device_id)) is not None:
                 current["attributes"][f"plan{slot}"] = build_plan_value(
                     schedule["hour"],
@@ -309,9 +314,6 @@ class HGSmartDataUpdateCoordinator(DataUpdateCoordinator):
             "schedule_attributes_available": attributes is not None,
         }
 
-    def _advance_schedule_revision(self, device_id: str) -> None:
-        self._schedule_revisions[device_id] = self._schedule_revisions.get(device_id, 0) + 1
-
     def async_update_schedule_snapshot(
         self, device_id: str, attributes: dict[str, Any]
     ) -> None:
@@ -320,7 +322,7 @@ class HGSmartDataUpdateCoordinator(DataUpdateCoordinator):
             _merge_schedule_snapshot(
                 device_data, self._schedule_snapshot(device_data["device_info"], attributes)
             )
-            self._advance_schedule_revision(device_id)
+            self._revisions[(device_id, SCHEDULE)] += 1
             self.async_update_listeners()
 
     def _dispensed_tracked(self, device_id: str) -> bool:
@@ -343,8 +345,7 @@ class HGSmartDataUpdateCoordinator(DataUpdateCoordinator):
 
             # Fetch stats for each device
             device_data = {}
-            schedule_revisions = {}
-            capmode_revisions = {}
+            revisions: dict[str, dict[str, int]] = {}
             english = self.api.locale.lower().startswith("en")
             for device in devices:
                 device_id = device.get("deviceId")
@@ -366,8 +367,10 @@ class HGSmartDataUpdateCoordinator(DataUpdateCoordinator):
                     )
                 try:
                     stats = await self.api.get_feeder_stats(device_id)
-                    schedule_revisions[device_id] = self._schedule_revisions.get(device_id, 0)
-                    capmode_revisions[device_id] = self._capmode_revisions.get(device_id, 0)
+                    revisions[device_id] = {
+                        kind: self._revisions[(device_id, kind)]
+                        for kind in (SCHEDULE, *OPTIMISTIC_ATTRIBUTES)
+                    }
                     attributes = await self.api.get_device_attributes(device_id)
                     today_events = await self.api.get_device_today_events(device_id)
                     # Portions are only parsed from English descriptions
@@ -431,26 +434,20 @@ class HGSmartDataUpdateCoordinator(DataUpdateCoordinator):
             offsets = self.schedule_offsets
             for device_id, polled in device_data.items():
                 current = (self.data or {}).get(device_id)
-                lock = self._schedule_locks.get(device_id)
-                if (
-                    schedule_revisions[device_id] != self._schedule_revisions.get(device_id, 0)
-                    or (lock is not None and lock.locked())
-                ) and current is not None:
+                started = revisions[device_id]
+                if current is not None and self._written_since(
+                    device_id, SCHEDULE, started[SCHEDULE]
+                ):
                     _merge_schedule_snapshot(polled, current)
                 elif offsets is not None and polled["schedule_attributes_available"]:
                     deletions_observed |= offsets.observe_schedule_deletions(
                         device_id, polled["attributes"]
                     )
-                cap_lock = self._capmode_locks.get(device_id)
-                if (
-                    capmode_revisions[device_id] != self._capmode_revisions.get(device_id, 0)
-                    or (cap_lock is not None and cap_lock.locked())
-                ) and current is not None:
-                    current_attrs = current.get("attributes") or {}
-                    if ATTR_CAPMODE in current_attrs:
-                        polled["attributes"][ATTR_CAPMODE] = current_attrs[ATTR_CAPMODE]
-                    else:
-                        polled["attributes"].pop(ATTR_CAPMODE, None)
+                if current is None:
+                    continue
+                for key in OPTIMISTIC_ATTRIBUTES:
+                    if self._written_since(device_id, key, started[key]):
+                        _set_attribute_values(polled, key, _attribute_values(current, key))
 
             if offsets is not None and deletions_observed:
                 self.hass.async_create_task(

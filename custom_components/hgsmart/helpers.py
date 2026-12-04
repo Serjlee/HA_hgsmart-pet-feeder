@@ -1,14 +1,17 @@
 """Helper functions for the HGSmart Pet Feeder integration."""
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
+from functools import partial
 import logging
 import re
-from typing import Any, TypedDict
+from typing import TYPE_CHECKING, Any, TypedDict
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.util import dt as dt_util
 
 from .const import (
+    ATTR_CAPMODE,
     ATTR_CHILD,
     DOMAIN,
     LID_MODE_ALWAYS_OPEN,
@@ -26,6 +29,9 @@ from .const import (
     SUPPORTED_MODEL_PREFIXES,
     WEEKDAYS,
 )
+
+if TYPE_CHECKING:
+    from .coordinator import HGSmartDataUpdateCoordinator
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -332,6 +338,38 @@ def build_capmode(
             f"Lid close delay must be {SF_MIN_LID_CLOSE_DELAY}-{SF_MAX_LID_CLOSE_DELAY}, got {delay}"
         )
     return f"1{code}{delay:02d}"
+
+
+async def async_set_capmode(
+    coordinator: "HGSmartDataUpdateCoordinator",
+    device_id: str,
+    lid_prefs: dict[str, dict[str, Any]],
+    build: Callable[
+        [dict[str, Any] | None, dict[str, Any]], tuple[str, dict[str, Any]]
+    ],
+    error_msg: str,
+) -> None:
+    """Write build(current capmode, prefs) and remember the returned prefs.
+
+    The prefs keep the recognition speed and delay while the lid is Always Open.
+    """
+    new_prefs: dict[str, Any] = {}
+
+    def update(raw: Any) -> str:
+        nonlocal new_prefs
+        new_raw, new_prefs = build(parse_capmode(raw), dict(lid_prefs.get(device_id, {})))
+        return new_raw
+
+    await coordinator.async_write_attribute(
+        device_id,
+        ATTR_CAPMODE,
+        update,
+        partial(coordinator.api.set_lid_mode, device_id),
+        error_msg,
+    )
+    # Nothing was awaited since the lock was released, so no other write interleaves
+    lid_prefs[device_id] = new_prefs
+    coordinator.async_update_listeners()
 
 
 def parse_today_dispensed(events: Any) -> dict[str, Any]:

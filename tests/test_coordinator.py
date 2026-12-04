@@ -12,7 +12,7 @@ from homeassistant.helpers import entity_registry as er
 from custom_components.hgsmart.api import HGSmartAuthError
 from custom_components.hgsmart.const import DOMAIN
 from custom_components.hgsmart.coordinator import PENDING_SCHEDULE_TTL
-from custom_components.hgsmart.helpers import build_plan_value
+from custom_components.hgsmart.helpers import async_set_capmode, build_plan_value
 
 from .common import FEEDER, add_entry, poll
 
@@ -234,13 +234,15 @@ async def test_concurrent_capmode_updates_serialize_and_rollback(
     cloud.api.set_lid_mode.side_effect = slow_set_lid_mode
 
     await asyncio.gather(
-        coordinator.async_update_capmode(
+        async_set_capmode(
+            coordinator,
             FEEDER,
             lid_prefs,
             lambda parsed, _prefs: (f"12{parsed['delay']:02d}", {"speed": "Normal", "delay": parsed["delay"]}),
             "fail speed",
         ),
-        coordinator.async_update_capmode(
+        async_set_capmode(
+            coordinator,
             FEEDER,
             lid_prefs,
             lambda parsed, _prefs: ("1207" if parsed and parsed["speed"] == "Normal" else "1107", {"speed": parsed["speed"] if parsed else "Fast", "delay": 7}),
@@ -253,7 +255,8 @@ async def test_concurrent_capmode_updates_serialize_and_rollback(
     cloud.api.set_lid_mode.side_effect = None
     cloud.api.set_lid_mode.return_value = False
     with pytest.raises(HomeAssistantError, match="fail delay"):
-        await coordinator.async_update_capmode(
+        await async_set_capmode(
+            coordinator,
             FEEDER,
             lid_prefs,
             lambda _parsed, _prefs: ("1310", {"speed": "Slow", "delay": 10}),
@@ -285,7 +288,8 @@ async def test_overlapping_poll_preserves_capmode_write_and_live_rollback(
     cloud.api.set_lid_mode.side_effect = gated_set_lid_mode
 
     write_task = asyncio.create_task(
-        coordinator.async_update_capmode(
+        async_set_capmode(
+            coordinator,
             FEEDER,
             lid_prefs,
             lambda _parsed, _prefs: ("1207", {"speed": "Normal", "delay": 7}),
@@ -306,7 +310,8 @@ async def test_overlapping_poll_preserves_capmode_write_and_live_rollback(
     allow_finish.clear()
     fail_write = True
     failed_task = asyncio.create_task(
-        coordinator.async_update_capmode(
+        async_set_capmode(
+            coordinator,
             FEEDER,
             lid_prefs,
             lambda _parsed, _prefs: ("1312", {"speed": "Slow", "delay": 12}),
@@ -320,3 +325,41 @@ async def test_overlapping_poll_preserves_capmode_write_and_live_rollback(
         await failed_task
     assert coordinator.data[FEEDER]["attributes"]["capmode"] == "1207"
     assert lid_prefs[FEEDER] == {"speed": "Normal", "delay": 7}
+
+
+async def test_poll_reading_during_a_voice_write_keeps_the_written_value(
+    hass, cloud, setup_integration
+):
+    cloud.devices[FEEDER]["type"] = "SF35"
+    cloud.attributes[FEEDER] = {"choosevoice": "1"}
+    coordinator = await setup_integration()
+
+    write_gate = asyncio.Event()
+    read_started = asyncio.Event()
+    read_gate = asyncio.Event()
+
+    async def gated_send(value):
+        await write_gate.wait()
+        return await cloud.set_voice_play_count(FEEDER, int(value))
+
+    async def gated_read(device):
+        attributes = await cloud.read(device)
+        read_started.set()
+        await read_gate.wait()
+        return attributes
+
+    cloud.api.get_device_attributes.side_effect = gated_read
+    write_task = asyncio.create_task(
+        coordinator.async_write_attribute(
+            FEEDER, "choosevoice", lambda _current: "3", gated_send, "fail voice"
+        )
+    )
+    poll_task = asyncio.create_task(poll(hass, coordinator))
+    await read_started.wait()
+
+    # The poll read "1", but only publishes after the write has finished
+    write_gate.set()
+    await write_task
+    read_gate.set()
+    await poll_task
+    assert coordinator.data[FEEDER]["attributes"]["choosevoice"] == "3"
