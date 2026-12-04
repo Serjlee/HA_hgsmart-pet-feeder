@@ -7,6 +7,7 @@ from datetime import timedelta
 import pytest
 from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntryState
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_registry as er
 
 from custom_components.hgsmart.api import HGSmartAuthError
 from custom_components.hgsmart.const import DOMAIN
@@ -170,26 +171,24 @@ async def test_pending_write_gives_way_to_the_cloud_after_its_ttl(
 async def test_non_english_locale_fetches_english_today_events(
     hass, cloud, setup_integration
 ):
-    cloud.api.locale = "it"
+    cloud.api.locale = "it-IT"
     localized = [{"event": "1_1", "eventDesc": "Distribuzione 3", "createTime": "08:00"}]
     english = [{"event": "1_1", "eventDesc": "Scheduled distribution of 3 portion(s).", "createTime": "08:00"}]
     cloud.events_by_locale[(FEEDER, None)] = localized
-    cloud.events_by_locale[(FEEDER, "en")] = english
+    cloud.events_by_locale[(FEEDER, "en-US")] = english
 
     coordinator = await setup_integration()
     data = coordinator.data[FEEDER]
     assert data["today_events"]["events"] == localized
-    assert data["today_events_en"]["events"] == english
-    assert data["today_events_available"] is True
+    assert data["today_dispensed"]["total_portions"] == 3
     assert [c.kwargs for c in cloud.api.get_device_today_events.await_args_list] == [
         {},
-        {"locale": "en"},
+        {"locale": "en-US"},
     ]
 
-    cloud.api.get_device_today_events.reset_mock()
-    cloud.events_by_locale[(FEEDER, "en")] = None
+    cloud.events_by_locale[(FEEDER, "en-US")] = None
     await poll(hass, coordinator)
-    assert coordinator.data[FEEDER]["today_events_available"] is False
+    assert coordinator.data[FEEDER]["today_dispensed"] is None
 
 
 async def test_english_locale_fetches_today_events_once(hass, cloud, setup_integration):
@@ -198,8 +197,25 @@ async def test_english_locale_fetches_today_events_once(hass, cloud, setup_integ
         {"event": "1_1", "eventDesc": "Scheduled distribution of 2 portion(s).", "createTime": "08:00"}
     ]
     coordinator = await setup_integration()
-    assert coordinator.data[FEEDER]["today_events_available"] is True
+    assert coordinator.data[FEEDER]["today_dispensed"]["total_portions"] == 2
     cloud.api.get_device_today_events.assert_awaited_once_with(FEEDER)
+
+
+async def test_disabled_portion_sensors_skip_english_events(hass, cloud, setup_integration):
+    cloud.api.locale = "it-IT"
+    cloud.events[FEEDER] = []
+    coordinator = await setup_integration()
+    registry = er.async_get(hass)
+    # The grams sensor is disabled by default
+    registry.async_update_entity(
+        registry.async_get_entity_id("sensor", DOMAIN, f"{FEEDER}_today_portions"),
+        disabled_by=er.RegistryEntryDisabler.USER,
+    )
+
+    cloud.api.get_device_today_events.reset_mock()
+    await poll(hass, coordinator)
+    cloud.api.get_device_today_events.assert_awaited_once_with(FEEDER)
+    assert coordinator.data[FEEDER]["today_dispensed"] is None
 
 
 async def test_concurrent_capmode_updates_serialize_and_rollback(

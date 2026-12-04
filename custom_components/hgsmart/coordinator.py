@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .api import HGSmartApiClient, HGSmartAuthError
@@ -24,6 +25,7 @@ from .helpers import (
     local_days_to_mask,
     parse_capmode,
     parse_plan_value,
+    parse_today_dispensed,
 )
 
 if TYPE_CHECKING:
@@ -321,6 +323,16 @@ class HGSmartDataUpdateCoordinator(DataUpdateCoordinator):
             self._advance_schedule_revision(device_id)
             self.async_update_listeners()
 
+    def _dispensed_tracked(self, device_id: str) -> bool:
+        """Return whether an enabled sensor needs today's dispensed portions."""
+        registry = er.async_get(self.hass)
+        for unique_id in (f"{device_id}_today_portions", f"{device_id}_today_food_dispensed"):
+            entity_id = registry.async_get_entity_id("sensor", DOMAIN, unique_id)
+            # Not registered yet on first setup: assume enabled
+            if entity_id is None or not registry.async_get(entity_id).disabled:
+                return True
+        return False
+
     async def _async_update_data(self) -> dict[str, Any]:
         """Fetch data from API."""
         try:
@@ -333,6 +345,7 @@ class HGSmartDataUpdateCoordinator(DataUpdateCoordinator):
             device_data = {}
             schedule_revisions = {}
             capmode_revisions = {}
+            english = self.api.locale.lower().startswith("en")
             for device in devices:
                 device_id = device.get("deviceId")
                 if not device_id:
@@ -357,17 +370,14 @@ class HGSmartDataUpdateCoordinator(DataUpdateCoordinator):
                     capmode_revisions[device_id] = self._capmode_revisions.get(device_id, 0)
                     attributes = await self.api.get_device_attributes(device_id)
                     today_events = await self.api.get_device_today_events(device_id)
-                    is_english = str(
-                        getattr(self.api, "locale", "") or ""
-                    ).lower().startswith("en")
-                    if is_english:
-                        today_events_en = today_events
-                    elif today_events is not None:
-                        today_events_en = await self.api.get_device_today_events(
-                            device_id, locale="en"
+                    # Portions are only parsed from English descriptions
+                    events_en = today_events
+                    if not english and today_events is not None:
+                        events_en = (
+                            await self.api.get_device_today_events(device_id, locale="en-US")
+                            if self._dispensed_tracked(device_id)
+                            else None
                         )
-                    else:
-                        today_events_en = None
                 except HGSmartAuthError:
                     raise
                 except Exception:  # pylint: disable=broad-except
@@ -406,8 +416,10 @@ class HGSmartDataUpdateCoordinator(DataUpdateCoordinator):
                     **snapshot,
                     "today_events": today_events
                     or {"events": [], "total": 0},
-                    "today_events_en": today_events_en,
-                    "today_events_available": today_events_en is not None,
+                    # None when unknown, so the total_increasing sensor doesn't reset
+                    "today_dispensed": parse_today_dispensed(events_en["events"])
+                    if events_en is not None
+                    else None,
                 }
 
             if not device_data:

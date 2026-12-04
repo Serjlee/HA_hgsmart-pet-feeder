@@ -29,7 +29,6 @@ from .helpers import (
     parse_batinfo,
     parse_eattime,
     parse_manual_feed_frame,
-    parse_today_dispensed,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -544,22 +543,6 @@ class HGSmartLastManualFeedSensor(_HGSmartFeedTimeSensor):
         return {"portions": parsed["portions"], "source": parsed["source"]}
 
 
-def _today_dispensed_for_device(
-    device_data: dict[str, Any] | None,
-) -> dict[str, Any] | None:
-    """Parse English today_events when available, or return None on fetch failure."""
-    if not device_data or device_data.get("today_events_available") is False:
-        return None
-    events_payload = (
-        device_data.get("today_events_en")
-        if "today_events_en" in device_data
-        else device_data.get("today_events")
-    )
-    if events_payload is None:
-        return None
-    return parse_today_dispensed(events_payload.get("events"))
-
-
 class HGSmartTodayPortionsSensor(HGSmartSensorBase):
     """Total portions dispensed today from scheduled and manual feeds."""
 
@@ -577,9 +560,7 @@ class HGSmartTodayPortionsSensor(HGSmartSensorBase):
         self._attr_icon = "mdi:bowl-mix"
 
     def _dispensed(self) -> dict[str, Any] | None:
-        return _today_dispensed_for_device(
-            (self.coordinator.data or {}).get(self.device_id)
-        )
+        return (self.coordinator.data.get(self.device_id) or {}).get("today_dispensed")
 
     @property
     def native_value(self) -> int | None:
@@ -627,9 +608,7 @@ class HGSmartTodayFoodDispensedSensor(HGSmartSensorBase):
     @property
     def native_value(self) -> float | None:
         """Return total grams dispensed today."""
-        data = _today_dispensed_for_device(
-            (self.coordinator.data or {}).get(self.device_id)
-        )
+        data = (self.coordinator.data.get(self.device_id) or {}).get("today_dispensed")
         if data is None:
             return None
         portions = data["total_portions"]
