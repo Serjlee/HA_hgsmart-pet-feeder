@@ -345,3 +345,7 @@ select {
 input[type="number"] {
   width: 3.5em;
 }
+.unit {
+  min-width: 1.5em;
+  color: var(--secondary-text-color);
+}

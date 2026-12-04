@@ -16,11 +16,12 @@ interface HomeAssistant {
   formatEntityState(stateObj: HassEntity): string;
 }
 
-const SECTIONS = ["feed", "supplies", "schedule", "today", "events", "settings"] as const;
+const SECTIONS = ["feed", "supplies", "lid", "schedule", "today", "events", "settings"] as const;
 type Section = (typeof SECTIONS)[number];
 const SECTION_LABELS: Record<Section, string> = {
   feed: "Manual feed",
   supplies: "Food and desiccant",
+  lid: "Lid (SF35)",
   schedule: "Schedule",
   today: "Today's stats",
   events: "Today's events",
@@ -48,6 +49,8 @@ const STATUS_KEYS = ["online", "lid", "battery_level"];
 // The icon alone tells their state, so the text goes into the tooltip
 const ICON_ONLY_KEYS = new Set(["online", "lid"]);
 const STAT_LABELS: Record<string, string> = {
+  today_portions: "Portions dispensed",
+  today_food_dispensed: "Food dispensed",
   eating_count: "Meals",
   eating_duration: "Eating time",
   left_eating_count: "Left meals",
@@ -59,7 +62,8 @@ const STAT_LABELS: Record<string, string> = {
   last_manual_feed: "Last manual feed",
 };
 const MAX_EVENTS = 5;
-// Event codes as observed in the prototype from issue #23; anything else is a pet eating
+// 1_1 and 1_2 match the integration's parse_today_dispensed, the bowl codes come from the
+// prototype in issue #23; anything else is a pet eating
 const EVENT_KINDS: Record<string, { icon: string; kind: "feed" | "eat" }> = {
   "1_1": { icon: "mdi:calendar-clock", kind: "feed" },
   "1_2": { icon: "mdi:hand-pointing-down", kind: "feed" },
@@ -68,6 +72,16 @@ const EVENT_KINDS: Record<string, { icon: string; kind: "feed" | "eat" }> = {
 };
 const EATING_EVENT = { icon: "mdi:silverware-fork-knife", kind: "eat" } as const;
 const CONFIRM_TIMEOUT_MS = 3000;
+// Rendered by entity domain, so a new setting entity only needs a line here
+const SETTINGS: [key: string, label: string][] = [
+  ["meal_call", "Meal call"],
+  ["meal_call_sound", "Meal call sound"],
+  ["button_lockout", "Button lockout"],
+  ["lid_mode", "Lid mode"],
+  ["lid_close_speed", "Lid close speed"],
+  ["lid_close_delay", "Lid close delay"],
+  ["grams_per_portion", "Grams per portion"],
+];
 const WEEKDAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 
 class HGSmartFeederCard extends LitElement {
@@ -199,6 +213,7 @@ class HGSmartFeederCard extends LitElement {
       schedule: () => this._schedule(),
       today: () => this._today(),
       events: () => this._events(),
+      lid: () => this._lid(),
       settings: () => this._settings(),
     };
     return html`<ha-card>
@@ -235,6 +250,12 @@ class HGSmartFeederCard extends LitElement {
           ${k === "battery_level" && charging ? html`<ha-icon icon="mdi:flash"></ha-icon>` : nothing}
         </button>`;
       })}
+      ${this._state("low_food")?.state === "on"
+        ? html`<button class="chip alert" @click=${() => this._moreInfo("low_food")}>
+            <ha-icon icon="mdi:bowl-outline"></ha-icon>
+            Low food
+          </button>`
+        : nothing}
     </div>`;
   }
 
@@ -456,33 +477,49 @@ class HGSmartFeederCard extends LitElement {
     );
   }
 
+  private _lid() {
+    if (!this._keys!.open_lid) return nothing;
+    const lid = this._state("lid");
+    return this._row(
+      lid ? "lid" : "open_lid",
+      "Lid",
+      html`${lid ? html`<span class="value">${this.hass.formatEntityState(lid)}</span>` : nothing}
+        <button class="action" @click=${() => this._call("button", "press", "open_lid")}>Open</button>
+        <button class="action" @click=${() => this._call("button", "press", "close_lid")}>Close</button>`,
+    );
+  }
+
   private _settings() {
-    const lockout = this._state("button_lockout");
-    const sound = this._state("meal_call_sound");
-    if (!lockout && !sound) return nothing;
+    const rows = SETTINGS.filter(([key]) => this._state(key));
+    if (!rows.length) return nothing;
     return html`<h3>Settings</h3>
-      ${this._row(
-        "button_lockout",
-        "Button lockout",
-        html`<ha-switch
-          .checked=${lockout?.state === "on"}
-          @change=${() => this._call("switch", "toggle", "button_lockout")}
-        ></ha-switch>`,
-      )}
-      ${this._row(
-        "meal_call_sound",
-        "Meal call",
-        html`<select
+      ${rows.map(([key, label]) => this._row(key, label, this._control(key, this._state(key)!)))}`;
+  }
+
+  private _control(key: string, s: HassEntity) {
+    switch (s.entity_id.split(".")[0]) {
+      case "switch":
+        return html`<ha-switch
+          .checked=${s.state === "on"}
+          @change=${() => this._call("switch", "toggle", key)}
+        ></ha-switch>`;
+      case "select":
+        return html`<select
           @change=${(e: Event) =>
-            this._call("select", "select_option", "meal_call_sound", {
-              option: (e.target as HTMLSelectElement).value,
-            })}
+            this._call("select", "select_option", key, { option: (e.target as HTMLSelectElement).value })}
         >
-          ${(sound?.attributes.options ?? []).map(
-            (o: string) => html`<option .value=${o} ?selected=${o === sound?.state}>${o}</option>`,
+          ${(s.attributes.options ?? []).map(
+            (o: string) => html`<option .value=${o} ?selected=${o === s.state}>${o}</option>`,
           )}
-        </select>`,
-      )}`;
+        </select>`;
+      case "number":
+        return html`${this._numberInput(key, s)}
+          ${s.attributes.unit_of_measurement
+            ? html`<span class="unit">${s.attributes.unit_of_measurement}</span>`
+            : nothing}`;
+      default:
+        return html`<span class="value">${this.hass.formatEntityState(s)}</span>`;
+    }
   }
 
   private _numberInput(key: string, stateObj: HassEntity) {
