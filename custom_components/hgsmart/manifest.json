@@ -1,7 +1,7 @@
 {
   "domain": "hgsmart",
   "name": "HGSmart Pet Feeder",
-  "after_dependencies": ["ffmpeg", "frontend", "http", "media_player", "media_source"],
+  "after_dependencies": ["ffmpeg", "frontend", "http", "lovelace", "media_player", "media_source"],
   "codeowners": ["@serjlee"],
   "config_flow": true,
   "documentation": "https://github.com/Serjlee/hacs_hgsmart-pet-feeder",

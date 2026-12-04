@@ -10,6 +10,7 @@ from typing import Any
 
 from homeassistant.components.frontend import add_extra_js_url
 from homeassistant.components.http import StaticPathConfig
+from homeassistant.components.lovelace.const import LOVELACE_DATA, MODE_STORAGE
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_USERNAME, Platform
 from homeassistant.core import HomeAssistant, ServiceCall
@@ -285,7 +286,31 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     await hass.http.async_register_static_paths(
         [StaticPathConfig(CARD_URL, str(CARD_PATH), True)]
     )
-    add_extra_js_url(hass, f"{CARD_URL}?v={hashlib.sha1(card).hexdigest()[:8]}")
+    url = f"{CARD_URL}?v={hashlib.sha1(card).hexdigest()[:8]}"
+    if not await _async_register_card_resource(hass, url):
+        add_extra_js_url(hass, url)
+    return True
+
+
+async def _async_register_card_resource(hass: HomeAssistant, url: str) -> bool:
+    """Load the card as a dashboard resource, so it runs after the frontend.
+
+    An extra JS url is imported alongside the frontend's own bundles: when the
+    card wins that race, its element is defined before the frontend sets up its
+    custom element registry and is lost, so the card editor can't find it.
+    Resources can only be added this way when they're stored in the UI.
+    """
+    lovelace = hass.data.get(LOVELACE_DATA)
+    if lovelace is None or lovelace.resource_mode != MODE_STORAGE:
+        return False
+    resources = lovelace.resources
+    await resources.async_get_info()  # Loads the stored resources
+    for item in resources.async_items():
+        if item["url"].split("?")[0] == CARD_URL:
+            if item["url"] != url:
+                await resources.async_update_item(item["id"], {"url": url})
+            return True
+    await resources.async_create_item({"res_type": "module", "url": url})
     return True
 
 
