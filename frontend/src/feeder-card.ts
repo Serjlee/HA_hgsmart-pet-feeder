@@ -550,12 +550,6 @@ class HGSmartFeederCard extends LitElement {
             <span class="kpi-label">${next ? `Next meal ${next.when}` : "No meals planned"}</span>
           </button>
         </div>
-        ${grams && perPortion
-          ? nothing
-          : html`<p class="note">
-              Enable <b>Grams per Portion</b> and <b>Today's Food Dispensed</b> to see grams.
-              <button class="link" @click=${this._openDevice}>Open device</button>
-            </p>`}
       </div>`;
   }
 
