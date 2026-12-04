@@ -10,7 +10,19 @@ from typing import Any
 
 import aiohttp
 
-from .const import BASE_URL, CLIENT_ID, CLIENT_SECRET, MAX_PORTIONS, MIN_PORTIONS
+from .const import (
+    ATTR_CAPMODE,
+    ATTR_CAPSTATUS,
+    ATTR_CHOOSEVOICE,
+    BASE_URL,
+    CLIENT_ID,
+    CLIENT_SECRET,
+    MAX_PORTIONS,
+    MIN_PORTIONS,
+    SF_MAX_LID_CLOSE_DELAY,
+    SF_MAX_VOICE_PLAY_COUNT,
+    SF_MIN_LID_CLOSE_DELAY,
+)
 
 
 class HGSmartAuthError(Exception):
@@ -70,11 +82,13 @@ class HGSmartApiClient:
         if self._owns_session and self._session and not self._session.closed:
             await self._session.close()
 
-    def _get_headers(self, use_token: bool = True) -> dict[str, str]:
+    def _get_headers(
+        self, use_token: bool = True, locale: str | None = None
+    ) -> dict[str, str]:
         """Build standard headers for API calls."""
         headers = {
             "User-Agent": "Dart/3.6 (dart:io)",
-            "Accept-Language": self.locale,
+            "Accept-Language": locale or self.locale,
             "Zoneid": self.timezone,
             "Client": CLIENT_ID,
             "Wunit": "0",
@@ -91,13 +105,14 @@ class HGSmartApiClient:
         url: str,
         *,
         timeout: float = 10,
+        locale: str | None = None,
         **kwargs: Any,
     ) -> dict[str, Any] | None:
         """Execute an API request, refreshing the token once on a 401."""
         session = self._ensure_session()
 
         async def send() -> dict[str, Any] | None:
-            headers = self._get_headers()
+            headers = self._get_headers(locale=locale)
             if isinstance(kwargs.get("data"), aiohttp.FormData):
                 # Let aiohttp set the multipart Content-Type with its boundary
                 del headers["Content-Type"]
@@ -285,7 +300,9 @@ class HGSmartApiClient:
             return data.get("data")
         return None
 
-    async def get_device_today_events(self, device_id: str) -> dict[str, Any] | None:
+    async def get_device_today_events(
+        self, device_id: str, *, locale: str | None = None
+    ) -> dict[str, Any] | None:
         """Get today's activity log (feeding and eating events).
 
         Response shape: ``{"events": [...], "total": N}`` where each event has
@@ -294,7 +311,7 @@ class HGSmartApiClient:
         Requires correct timezone and locale for localized response.
         """
         url = f"{BASE_URL}/app/device/today/{device_id}"
-        data = await self._request("GET", url)
+        data = await self._request("GET", url, locale=locale)
         if not data:
             return None
         raw_events = data.get("data")
@@ -389,6 +406,48 @@ class HGSmartApiClient:
             "on" if locked else "off",
             device_id,
         )
+        return True
+
+    async def set_lid_mode(self, device_id: str, capmode_value: str) -> bool:
+        """Set SF35 lid mode/speed/delay (ctrl identifier ``capmode``)."""
+        from .helpers import parse_capmode
+
+        parsed = parse_capmode(capmode_value)
+        if parsed is None or (
+            parsed["recognition"]
+            and not (SF_MIN_LID_CLOSE_DELAY <= parsed["delay"] <= SF_MAX_LID_CLOSE_DELAY)
+        ):
+            _LOGGER.error("Invalid capmode value: %s", capmode_value)
+            return False
+        if not await self._put_ctrl_command(device_id, ATTR_CAPMODE, capmode_value):
+            _LOGGER.error("Lid mode: failed to set capmode=%s for %s", capmode_value, device_id)
+            return False
+        _LOGGER.info("Lid mode set to %s for %s", capmode_value, device_id)
+        return True
+
+    async def set_lid_open(self, device_id: str, open_lid: bool) -> bool:
+        """Manually open or close the SF35 lid (ctrl identifier ``capstatus``)."""
+        val = "1" if open_lid else "0"
+        if not await self._put_ctrl_command(device_id, ATTR_CAPSTATUS, val):
+            _LOGGER.error("Lid control: failed to set capstatus=%s for %s", val, device_id)
+            return False
+        _LOGGER.info("Lid %s sent to %s", "open" if open_lid else "close", device_id)
+        return True
+
+    async def set_voice_play_count(self, device_id: str, count: int) -> bool:
+        """Set SF35 meal-call play count (0=mute, 1-3) via ``choosevoice``."""
+        if not 0 <= count <= SF_MAX_VOICE_PLAY_COUNT:
+            _LOGGER.error(
+                "Invalid voice play count %d (expected 0-%d)",
+                count,
+                SF_MAX_VOICE_PLAY_COUNT,
+            )
+            return False
+        val = str(count)
+        if not await self._put_ctrl_command(device_id, ATTR_CHOOSEVOICE, val):
+            _LOGGER.error("Voice play count: failed to set %s=%s for %s", ATTR_CHOOSEVOICE, val, device_id)
+            return False
+        _LOGGER.info("Voice play count set to %s for %s", val, device_id)
         return True
 
     async def send_feed_command(self, device_id: str, portions: int = 1) -> bool:

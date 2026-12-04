@@ -1,6 +1,7 @@
 """Helper functions for the HGSmart Pet Feeder integration."""
 from datetime import datetime, timedelta, timezone
 import logging
+import re
 from typing import Any, TypedDict
 
 from homeassistant.core import HomeAssistant
@@ -10,10 +11,18 @@ from homeassistant.util import dt as dt_util
 from .const import (
     ATTR_CHILD,
     DOMAIN,
+    LID_MODE_ALWAYS_OPEN,
+    LID_MODE_RECOGNITION,
+    LID_SPEED_FAST,
+    LID_SPEED_NORMAL,
+    LID_SPEED_SLOW,
     MAX_PORTIONS,
     MAX_SCHEDULE_SLOTS,
     SCHEDULE_SLOTS,
+    SF_MAX_LID_CLOSE_DELAY,
+    SF_MAX_MANUAL_PORTIONS,
     SF_MAX_SCHEDULE_PORTIONS,
+    SF_MIN_LID_CLOSE_DELAY,
     SUPPORTED_MODEL_PREFIXES,
     WEEKDAYS,
 )
@@ -57,7 +66,7 @@ def get_device_info(device_id: str, device_info: dict[str, Any]) -> DeviceInfo:
 
 def is_supported_model(device_info: dict[str, Any]) -> bool:
     """Return True for models that have been tested with this integration."""
-    return str(device_info.get("type", "")).startswith(SUPPORTED_MODEL_PREFIXES)
+    return str(device_info.get("type", "")).upper().startswith(SUPPORTED_MODEL_PREFIXES)
 
 
 def is_sf_model(device_info: dict[str, Any]) -> bool:
@@ -259,6 +268,109 @@ def get_max_schedule_portions(device_info: dict[str, Any]) -> int:
     if is_sf_model(device_info):
         return SF_MAX_SCHEDULE_PORTIONS
     return MAX_PORTIONS
+
+
+def get_max_manual_portions(device_info: dict[str, Any]) -> int:
+    """Return the max portions per manual feed (SF35 caps at 6)."""
+    if is_sf_model(device_info):
+        return SF_MAX_MANUAL_PORTIONS
+    return MAX_PORTIONS
+
+
+_SPEED_TO_CODE = {
+    LID_SPEED_FAST: "1",
+    LID_SPEED_NORMAL: "2",
+    LID_SPEED_SLOW: "3",
+}
+_CODE_TO_SPEED = {v: k for k, v in _SPEED_TO_CODE.items()}
+
+
+def parse_capmode(raw: Any) -> dict[str, Any] | None:
+    """Parse SF35 ``capmode`` "MSDD": lid recognition mode, close speed, delay.
+
+    - "0000": Always Open (recognition off)
+    - "1SDD": Recognition Mode on, speed S (1=Fast, 2=Normal, 3=Slow),
+      close delay DD seconds (e.g. "1101" = Fast, 1s).
+    """
+    text = str(raw or "").strip()
+    if len(text) != 4 or not text.isdigit():
+        return None
+    if text == "0000":
+        return {
+            "recognition": False,
+            "mode": LID_MODE_ALWAYS_OPEN,
+            "speed": None,
+            "delay": 0,
+        }
+    if text[0] != "1":
+        return None
+    speed = _CODE_TO_SPEED.get(text[1])
+    delay = int(text[2:4])
+    if speed is None or not (1 <= delay <= 99):
+        return None
+    return {
+        "recognition": True,
+        "mode": LID_MODE_RECOGNITION,
+        "speed": speed,
+        "delay": delay,
+    }
+
+
+def build_capmode(
+    recognition: bool,
+    speed: str = LID_SPEED_FAST,
+    delay: int = 1,
+) -> str:
+    """Build an SF35 ``capmode`` "MSDD" string."""
+    if not recognition:
+        return "0000"
+    code = _SPEED_TO_CODE.get(speed)
+    if code is None:
+        raise ValueError(f"Unsupported lid close speed: {speed}")
+    if not (SF_MIN_LID_CLOSE_DELAY <= delay <= SF_MAX_LID_CLOSE_DELAY):
+        raise ValueError(
+            f"Lid close delay must be {SF_MIN_LID_CLOSE_DELAY}-{SF_MAX_LID_CLOSE_DELAY}, got {delay}"
+        )
+    return f"1{code}{delay:02d}"
+
+
+def parse_today_dispensed(events: Any) -> dict[str, Any]:
+    """Sum dispensed portions across today's scheduled (1_1) and manual (1_2) events."""
+    scheduled = 0
+    manual = 0
+    feed_count = 0
+    last_feed_time: str | None = None
+    last_feed_portions: int | None = None
+
+    if isinstance(events, list):
+        for item in events:
+            if not isinstance(item, dict):
+                continue
+            code = str(item.get("event", ""))
+            if code not in ("1_1", "1_2"):
+                continue
+            desc = str(item.get("eventDesc") or "")
+            match = re.search(r"(\d+)\s*portion", desc, re.IGNORECASE)
+            if not match:
+                continue
+            portions = int(match.group(1))
+            if code == "1_1":
+                scheduled += portions
+            else:
+                manual += portions
+            feed_count += 1
+            if last_feed_time is None:
+                last_feed_time = item.get("createTime")
+                last_feed_portions = portions
+
+    return {
+        "total_portions": scheduled + manual,
+        "scheduled_portions": scheduled,
+        "manual_portions": manual,
+        "feed_count": feed_count,
+        "last_feed_time": last_feed_time,
+        "last_feed_portions": last_feed_portions,
+    }
 
 
 def is_plan_attribute(key: str) -> bool:

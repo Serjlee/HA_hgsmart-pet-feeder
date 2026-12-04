@@ -119,3 +119,27 @@ async def test_set_schedule_days_without_feeders_fails(hass, cloud, setup_integr
     await setup_integration()
     with pytest.raises(HomeAssistantError, match="None of the selected devices"):
         await set_days(hass, {"device_id": foreign_device(hass), "slot": 1, "days": ["mon"]})
+
+
+
+async def test_feed_service_caps_sf35_at_six_portions(hass, cloud, setup_integration):
+    cloud.devices[FEEDER]["type"] = "SF35"
+    await setup_integration()
+    await feed(hass, {"device_id": [device_id(hass)], "portions": 6})
+    cloud.api.send_feed_command.assert_awaited_once_with(FEEDER, 6)
+    with pytest.raises(HomeAssistantError, match="between 1 and 6"):
+        await feed(hass, {"device_id": [device_id(hass)], "portions": 7})
+
+
+async def test_feed_service_validates_all_targets_before_dispensing(
+    hass, cloud, setup_integration
+):
+    cloud.devices[FEEDER]["type"] = "S30"
+    cloud.add_device("sf35", "SF35")
+    await setup_integration()
+    with pytest.raises(HomeAssistantError, match="between 1 and 6"):
+        await feed(
+            hass,
+            {"device_id": [device_id(hass), device_id(hass, "sf35")], "portions": 8},
+        )
+    cloud.api.send_feed_command.assert_not_awaited()
