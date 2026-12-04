@@ -25,4 +25,4 @@ jobs:
       - run: npm ci
       - run: npm run build
       - name: Check the committed card matches its sources
-        run: git diff --exit-code ../custom_components/hgsmart/feeder-card.js
+        run: git diff --exit-code ../custom_components/hgsmart/feeder-card.dist.js

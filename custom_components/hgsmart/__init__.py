@@ -104,7 +104,7 @@ SET_SCHEDULE_DAYS_SCHEMA = vol.Schema(
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 CARD_URL = f"/{DOMAIN}/feeder-card.js"
-CARD_PATH = Path(__file__).parent / "feeder-card.js"
+CARD_PATH = Path(__file__).parent / "feeder-card.dist.js"
 
 PLATFORMS: list[Platform] = [
     Platform.SENSOR,

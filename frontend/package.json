@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "tsc --noEmit && esbuild src/feeder-card.ts --bundle --minify --format=esm --target=es2022 --loader:.css=text --outfile=../custom_components/hgsmart/feeder-card.js"
+    "build": "tsc --noEmit && esbuild src/feeder-card.ts --bundle --minify --format=esm --target=es2022 --loader:.css=text --outfile=../custom_components/hgsmart/feeder-card.dist.js"
   },
   "dependencies": {
     "lit": "^3.3.3"
