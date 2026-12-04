@@ -1,89 +1,25 @@
 import { LitElement, html, nothing, unsafeCSS } from "lit";
+import {
+  CONFIRM_TIMEOUT_MS,
+  DEFAULT_ICON,
+  DEFAULT_SECTIONS,
+  DESICCANT_DAYS,
+  EATING_EVENT,
+  EVENT_KINDS,
+  ICON_ONLY_KEYS,
+  LOW_DESICCANT_DAYS,
+  LOW_FOOD_PERCENT,
+  MAX_EVENTS,
+  SECTIONS,
+  SETTINGS,
+  STAT_LABELS,
+  STATUS_KEYS,
+  type Section,
+} from "./const";
+import { configForm, stubConfig } from "./editor";
 import styles from "./feeder-card.css";
-
-interface HassEntity {
-  entity_id: string;
-  state: string;
-  attributes: Record<string, any>;
-}
-
-interface HomeAssistant {
-  states: Record<string, HassEntity>;
-  entities: Record<string, { entity_id: string; device_id?: string; platform?: string }>;
-  devices: Record<string, { name: string | null; name_by_user: string | null }>;
-  callService(domain: string, service: string, data: Record<string, unknown>): Promise<unknown>;
-  callWS<T>(msg: Record<string, unknown>): Promise<T>;
-  formatEntityState(stateObj: HassEntity): string;
-}
-
-const SECTIONS = ["feed", "progress", "supplies", "lid", "schedule", "today", "events", "settings"] as const;
-type Section = (typeof SECTIONS)[number];
-const SECTION_LABELS: Record<Section, string> = {
-  feed: "Manual feed",
-  progress: "Daily progress",
-  supplies: "Food and desiccant",
-  lid: "Lid (SF35)",
-  schedule: "Schedule",
-  today: "Today's stats",
-  events: "Today's events",
-  settings: "Settings",
-};
-const DEFAULT_SECTIONS: Section[] = ["feed", "progress", "supplies", "schedule"];
-
-interface CardConfig {
-  device_id: string;
-  title?: string;
-  icon?: string;
-  sections?: Section[];
-  confirm_feed?: boolean;
-  bowls?: { left?: string; right?: string };
-}
-
-const DEFAULT_ICON = "mdi:paw";
-// ponytail: assumed desiccant lifetime for its level bar, read it from the device if it varies
-const DESICCANT_DAYS = 30;
-const LOW_FOOD_PERCENT = 20;
-const LOW_DESICCANT_DAYS = 7;
-
-// Keys are unique_id suffixes, so renaming entities doesn't break the card
-const STATUS_KEYS = ["online", "lid", "battery_level"];
-// The icon alone tells their state, so the text goes into the tooltip
-const ICON_ONLY_KEYS = new Set(["online", "lid"]);
-const STAT_LABELS: Record<string, string> = {
-  today_portions: "Portions dispensed",
-  today_food_dispensed: "Food dispensed",
-  eating_count: "Meals",
-  eating_duration: "Eating time",
-  left_eating_count: "Left meals",
-  left_eating_duration: "Left eating time",
-  right_eating_count: "Right meals",
-  right_eating_duration: "Right eating time",
-  last_meal_duration: "Last meal",
-  last_scheduled_feed: "Last scheduled feed",
-  last_manual_feed: "Last manual feed",
-};
-const MAX_EVENTS = 5;
-// 1_1 and 1_2 match the integration's parse_today_dispensed, the bowl codes come from the
-// prototype in issue #23; anything else is a pet eating
-const EVENT_KINDS: Record<string, { icon: string; kind: "feed" | "eat" }> = {
-  "1_1": { icon: "mdi:calendar-clock", kind: "feed" },
-  "1_2": { icon: "mdi:hand-pointing-down", kind: "feed" },
-  "1_9": { icon: "mdi:alpha-l-circle", kind: "eat" },
-  "1_10": { icon: "mdi:alpha-r-circle", kind: "eat" },
-};
-const EATING_EVENT = { icon: "mdi:silverware-fork-knife", kind: "eat" } as const;
-const CONFIRM_TIMEOUT_MS = 3000;
-// Rendered by entity domain, so a new setting entity only needs a line here
-const SETTINGS: [key: string, label: string][] = [
-  ["meal_call", "Meal call"],
-  ["meal_call_sound", "Meal call sound"],
-  ["button_lockout", "Button lockout"],
-  ["lid_mode", "Lid mode"],
-  ["lid_close_speed", "Lid close speed"],
-  ["lid_close_delay", "Lid close delay"],
-  ["grams_per_portion", "Grams per portion"],
-];
-const WEEKDAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+import { fillMeals, mealsOn, nextMeal, type Meal } from "./meals";
+import type { CardConfig, HassEntity, HomeAssistant } from "./types";
 
 class HGSmartFeederCard extends LitElement {
   static properties = {
@@ -102,52 +38,8 @@ class HGSmartFeederCard extends LitElement {
   private _resolvedFor?: string;
   private _confirmTimer?: number;
 
-  static getConfigForm() {
-    return {
-      schema: [
-        { name: "device_id", required: true, selector: { device: { integration: "hgsmart" } } },
-        { name: "title", selector: { text: {} } },
-        { name: "icon", selector: { icon: { placeholder: DEFAULT_ICON } } },
-        {
-          name: "sections",
-          selector: {
-            select: {
-              multiple: true,
-              reorder: true,
-              options: SECTIONS.map((s) => ({ value: s, label: SECTION_LABELS[s] })),
-            },
-          },
-        },
-        { name: "confirm_feed", selector: { boolean: {} } },
-        {
-          type: "expandable",
-          name: "bowls",
-          title: "Bowl names (two-bowl feeders)",
-          schema: [
-            { name: "left", selector: { text: {} } },
-            { name: "right", selector: { text: {} } },
-          ],
-        },
-      ],
-      computeLabel: (s: { name: string }) =>
-        ({
-          device_id: "Feeder",
-          title: "Title",
-          icon: "Icon",
-          sections: "Sections",
-          confirm_feed: "Tap Feed twice to feed",
-          left: "Left bowl",
-          right: "Right bowl",
-        })[s.name],
-      computeHelper: (s: { name: string }) =>
-        s.name === "sections" ? "Shown in this order, drag to rearrange. Left empty, the card shows the default ones" : undefined,
-    };
-  }
-
-  static getStubConfig(hass: HomeAssistant): CardConfig {
-    const entity = Object.values(hass.entities).find((e) => e.platform === "hgsmart" && e.device_id);
-    return { device_id: entity?.device_id ?? "", sections: [...DEFAULT_SECTIONS] };
-  }
+  static getConfigForm = configForm;
+  static getStubConfig = stubConfig;
 
   setConfig(config: CardConfig) {
     if (!config.device_id) throw new Error("Select a feeder");
@@ -368,15 +260,21 @@ class HGSmartFeederCard extends LitElement {
       .sort((a, b) => Number(a) - Number(b));
   }
 
-  private _activeSlots() {
-    return this._slots().filter((slot) => this._state(`schedule_${slot}_enabled`)?.state === "on");
+  private _activeMeals(): Meal[] {
+    return this._slots()
+      .filter((slot) => this._state(`schedule_${slot}_enabled`)?.state === "on")
+      .map((slot) => ({
+        time: this._state(`schedule_${slot}_time`)?.state ?? "",
+        portions: Number(this._state(`schedule_${slot}_portions`)?.state) || 0,
+        days: this._state(`schedule_${slot}_enabled`)?.attributes.days,
+      }));
   }
 
   private _schedule() {
     const slots = this._slots();
     if (!slots.length) return nothing;
-    const active = this._activeSlots();
-    const next = this._nextMeal(active);
+    const active = this._activeMeals();
+    const next = nextMeal(active);
     const toggle = () => (this._scheduleOpen = !this._scheduleOpen);
     return html`<div class="row schedule">
         <button class="name" @click=${toggle}>
@@ -389,33 +287,6 @@ class HGSmartFeederCard extends LitElement {
         </button>
       </div>
       ${this._scheduleOpen ? this._meals(slots) : nothing}`;
-  }
-
-  // ponytail: uses the browser's time zone, which can differ from Home Assistant's
-  private _nextMeal(slots: string[]) {
-    const now = new Date();
-    let next: Date | undefined;
-    for (const slot of slots) {
-      const time = this._state(`schedule_${slot}_time`)?.state ?? "";
-      if (!time.includes(":")) continue;
-      const [hour, minute] = time.split(":").map(Number);
-      const days: string[] | undefined = this._state(`schedule_${slot}_enabled`)?.attributes.days;
-      for (let d = 0; d < 8; d++) {
-        const at = new Date(now.getFullYear(), now.getMonth(), now.getDate() + d, hour, minute);
-        if (at <= now || (days && !days.includes(WEEKDAYS[(at.getDay() + 6) % 7]))) continue;
-        if (!next || at < next) next = at;
-        break;
-      }
-    }
-    if (!next) return undefined;
-    const time = next.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-    if (next.toDateString() !== now.toDateString()) {
-      return { time, when: next.toLocaleDateString([], { weekday: "short" }) };
-    }
-    // ponytail: only refreshes when Home Assistant pushes a state change
-    const minutes = Math.ceil((next.getTime() - now.getTime()) / 60000);
-    const hours = Math.floor(minutes / 60);
-    return { time, when: `in ${hours ? `${hours}h ` : ""}${minutes % 60}m` };
   }
 
   private _meals(slots: string[]) {
@@ -497,27 +368,14 @@ class HGSmartFeederCard extends LitElement {
           <button class="link" @click=${this._openDevice}>Open device</button>
         </p>`;
     }
-    const weekday = WEEKDAYS[(new Date().getDay() + 6) % 7];
-    const meals = this._activeSlots()
-      .map((slot) => ({
-        time: this._state(`schedule_${slot}_time`)?.state ?? "",
-        portions: Number(this._state(`schedule_${slot}_portions`)?.state) || 0,
-        days: this._state(`schedule_${slot}_enabled`)?.attributes.days as string[] | undefined,
-      }))
-      .filter((m) => m.time.includes(":") && m.portions && (!m.days || m.days.includes(weekday)))
-      .sort((a, b) => a.time.localeCompare(b.time));
+    const active = this._activeMeals();
+    const meals = mealsOn(active, new Date());
     const done = Number(dispensed.state) || 0;
     const planned = meals.reduce((sum, m) => sum + m.portions, 0);
-    // Fill meals in time order; manual feeds count towards the next unfilled one
-    let left = done;
-    const fills = meals.map((m) => {
-      const filled = Math.min(left, m.portions);
-      left -= filled;
-      return (filled / m.portions) * 100;
-    });
+    const fills = fillMeals(meals, done);
     const grams = this._state("today_food_dispensed");
     const perPortion = Number(this._state("grams_per_portion")?.state);
-    const next = this._nextMeal(this._activeSlots());
+    const next = nextMeal(active);
     return html`<h3>Daily progress</h3>
       <div class="progress">
         <div class="segments" style="grid-template-columns: ${meals.map((m) => `${m.portions}fr`).join(" ") || "1fr"}">
