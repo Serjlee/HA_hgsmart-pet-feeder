@@ -1,4 +1,5 @@
-import { DEFAULT_ICON, DEFAULT_SECTIONS, SECTION_LABELS, SECTIONS } from "./const";
+import { DEFAULT_ICON, DEFAULT_SECTIONS, SECTIONS } from "./const";
+import { localize, type Key } from "./localize";
 import type { CardConfig, HomeAssistant } from "./types";
 
 // Drawn by Home Assistant's own form, so the card ships no editor element
@@ -13,7 +14,7 @@ export const configForm = () => ({
         select: {
           multiple: true,
           reorder: true,
-          options: SECTIONS.map((s) => ({ value: s, label: SECTION_LABELS[s] })),
+          options: SECTIONS.map((s) => ({ value: s, label: localize(undefined, `section.${s}`) })),
         },
       },
     },
@@ -21,25 +22,16 @@ export const configForm = () => ({
     {
       type: "expandable",
       name: "bowls",
-      title: "Bowl names (two-bowl feeders)",
+      title: localize(undefined, "editor.bowls"),
       schema: [
         { name: "left", selector: { text: {} } },
         { name: "right", selector: { text: {} } },
       ],
     },
   ],
-  computeLabel: (s: { name: string }) =>
-    ({
-      device_id: "Feeder",
-      title: "Title",
-      icon: "Icon",
-      sections: "Sections",
-      confirm_feed: "Tap Feed twice to feed",
-      left: "Left bowl",
-      right: "Right bowl",
-    })[s.name],
+  computeLabel: (s: { name: string }) => localize(undefined, `editor.${s.name}` as Key),
   computeHelper: (s: { name: string }) =>
-    s.name === "sections" ? "Shown in this order, drag to rearrange. Left empty, the card shows the default ones" : undefined,
+    s.name === "sections" ? localize(undefined, "editor.sections_helper") : undefined,
 });
 
 export const stubConfig = (hass: HomeAssistant): CardConfig => {
