@@ -26,28 +26,22 @@ export const fillMeals = (meals: Meal[], dispensed: number) => {
   });
 };
 
-// ponytail: uses the browser's time zone, which can differ from Home Assistant's
-export const nextMeal = (meals: Meal[], language: string, now = new Date()) => {
-  let next: Date | undefined;
-  for (const meal of meals) {
-    if (!meal.time.includes(":")) continue;
-    const [hour, minute] = meal.time.split(":").map(Number);
-    for (let d = 0; d < 8; d++) {
-      const at = new Date(now.getFullYear(), now.getMonth(), now.getDate() + d, hour, minute);
-      if (at <= now || !runsOn(meal, at)) continue;
-      if (!next || at < next) next = at;
-      break;
-    }
+export const formatNextFeed = (state: string, language: string, timeZone: string, now = new Date()) => {
+  const next = new Date(state);
+  if (!Number.isFinite(next.getTime())) return undefined;
+
+  const time = next.toLocaleTimeString(language, { hour: "2-digit", minute: "2-digit", timeZone });
+  const localDate = new Intl.DateTimeFormat(language, { timeZone });
+  if (localDate.format(next) !== localDate.format(now)) {
+    return { time, when: next.toLocaleDateString(language, { weekday: "short", timeZone }) };
   }
-  if (!next) return undefined;
-  const time = next.toLocaleTimeString(language, { hour: "2-digit", minute: "2-digit" });
-  if (next.toDateString() !== now.toDateString()) {
-    return { time, when: next.toLocaleDateString(language, { weekday: "short" }) };
-  }
-  // ponytail: only refreshes when Home Assistant pushes a state change
-  const minutes = Math.ceil((next.getTime() - now.getTime()) / 60000);
+  const minutes = Math.max(0, Math.ceil((next.getTime() - now.getTime()) / 60000));
   const hours = Math.floor(minutes / 60);
-  return { time, when: localize(language, "in_time", { time: `${hours ? `${hours}h ` : ""}${minutes % 60}m` }) };
+  const formatUnit = (value: number, unit: "hour" | "minute") =>
+    new Intl.NumberFormat(language, { style: "unit", unit, unitDisplay: "narrow" }).format(value);
+  const remainder = formatUnit(minutes % 60, "minute");
+  const duration = hours ? `${formatUnit(hours, "hour")} ${remainder}` : remainder;
+  return { time, when: localize(language, "in_time", { time: duration }) };
 };
 
 // 2024-01-01 was a Monday

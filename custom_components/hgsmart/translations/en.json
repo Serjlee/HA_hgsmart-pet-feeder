@@ -48,6 +48,13 @@
       }
     }
   },
+  "entity": {
+    "sensor": {
+      "next_scheduled_feed": {
+        "name": "Next Scheduled Feed"
+      }
+    }
+  },
   "services": {
     "feed": {
       "name": "Feed",
