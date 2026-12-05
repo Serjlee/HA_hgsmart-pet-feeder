@@ -494,7 +494,7 @@ class _HGSmartFeedTimeSensor(_HGSmartAttributeSensor, RestoreSensor):
 
 
 class HGSmartLastScheduledFeedSensor(_HGSmartFeedTimeSensor):
-    """When the last scheduled meal was dispensed (SF35 ``autofoodframe``)."""
+    """When the last scheduled meal was dispensed (``autofoodframe``)."""
 
     _attribute = "autofoodframe"
     _parser = staticmethod(parse_auto_feed_frame)
@@ -504,10 +504,27 @@ class HGSmartLastScheduledFeedSensor(_HGSmartFeedTimeSensor):
         """Initialize the sensor."""
         super().__init__(coordinator, device_id, device_info, "last_scheduled_feed", "Last Scheduled Feed")
 
+    def _schedule(self, parsed: dict[str, Any]) -> dict[str, Any] | None:
+        """Return the schedule the feed came from.
+
+        S25D frames carry no slot, so pick the schedule set to that time of
+        day, preferring an enabled one.
+        """
+        device_data = self.coordinator.data.get(self.device_id) or {}
+        schedules = device_data.get("schedules") or {}
+        if parsed["slot"] is not None:
+            return schedules.get(parsed["slot"])
+        time = parsed["time"]
+        matches = [
+            s
+            for s in schedules.values()
+            if s and (s.get("hour"), s.get("minute")) == (time.hour, time.minute)
+        ]
+        return max(matches, key=lambda s: bool(s.get("enabled")), default=None)
+
     def _repeats_on(self, parsed: dict[str, Any], when: datetime) -> bool:
         """A daily schedule reports the same frame each day it runs."""
-        device_data = self.coordinator.data.get(self.device_id) or {}
-        schedule = (device_data.get("schedules") or {}).get(parsed["slot"])
+        schedule = self._schedule(parsed)
         if not schedule or not schedule.get("enabled"):
             return False
         suffix = schedule.get("suffix", "")
@@ -520,7 +537,12 @@ class HGSmartLastScheduledFeedSensor(_HGSmartFeedTimeSensor):
         parsed = self._parsed()
         if not parsed:
             return None
-        return {"portions": parsed["portions"], "schedule": parsed["slot"] + 1}
+        attrs: dict[str, Any] = {"portions": parsed["portions"]}
+        schedule = self._schedule(parsed)
+        slot = parsed["slot"] if parsed["slot"] is not None else (schedule or {}).get("slot")
+        if slot is not None:
+            attrs["schedule"] = slot + 1
+        return attrs
 
 
 class HGSmartLastManualFeedSensor(_HGSmartFeedTimeSensor):

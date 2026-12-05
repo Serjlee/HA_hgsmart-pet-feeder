@@ -226,20 +226,29 @@ def _last_utc_occurrence(hour: int, minute: int) -> datetime | None:
 
 
 def parse_auto_feed_frame(raw: Any) -> dict[str, Any] | None:
-    """Parse SF35 ``autofoodframe`` "DHHMMPP": last scheduled feed.
+    """Parse ``autofoodframe``: last scheduled feed.
 
-    D schedule slot, HHMM actual dispense time (UTC), PP portions, e.g.
-    "1121614" = slot 1 (shown as schedule 2) dispensed 14 portions at 12:16 UTC.
-    "0" when nothing was dispensed yet. Only the time of day is sent, so the
-    date is assumed to be the most recent one with that time.
+    SF35 sends "DHHMMPP": D schedule slot, HHMM actual dispense time (UTC), PP
+    portions, e.g. "1121614" = slot 1 (shown as schedule 2) dispensed 14
+    portions at 12:16 UTC. S25D sends "XXHHMMPP" without a slot, e.g.
+    "00090001" = 1 portion at 09:00 UTC; ``slot`` is then None. "0" when
+    nothing was dispensed yet. Only the time of day is sent, so the date is
+    assumed to be the most recent one with that time.
     """
     raw = str(raw or "").strip()
-    if len(raw) != 7 or not raw.isdigit():
+    if not raw.isdigit():
         return None
-    when = _last_utc_occurrence(int(raw[1:3]), int(raw[3:5]))
+    if len(raw) == 7:
+        slot: int | None = int(raw[0])
+        frame = raw[1:]
+    elif len(raw) == 8:
+        slot, frame = None, raw[2:]
+    else:
+        return None
+    when = _last_utc_occurrence(int(frame[0:2]), int(frame[2:4]))
     if when is None:
         return None
-    return {"time": when, "slot": int(raw[0]), "portions": int(raw[5:7])}
+    return {"time": when, "slot": slot, "portions": int(frame[4:6])}
 
 
 def parse_manual_feed_frame(raw: Any) -> dict[str, Any] | None:

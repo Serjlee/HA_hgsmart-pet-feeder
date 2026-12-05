@@ -100,3 +100,22 @@ async def test_restart_restores_the_date_of_an_unchanged_frame(
     freezer.move_to(DAY2)
     await setup_integration()
     assert hass.states.get(MANUAL).state == expected
+
+
+async def test_s25d_scheduled_frame_has_no_slot(hass, cloud, freezer, setup_integration):
+    cloud.devices[FEEDER]["type"] = "S25D"
+    cloud.attributes[FEEDER] = {
+        "plan0": build_plan_value(3, 45, 2, 0, False),
+        "plan5": build_plan_value(9, 0, 1, 5, True),
+        "autofoodframe": "00090001",  # 1 portion at 09:00 UTC
+    }
+    freezer.move_to(DAY1)
+    coordinator = await setup_integration()
+    state = hass.states.get(SCHEDULED)
+    assert state.state == at(DAY1, 9, 0)
+    assert state.attributes["portions"] == 1
+    assert state.attributes["schedule"] == 6
+
+    freezer.move_to(DAY2)
+    await poll(hass, coordinator)
+    assert hass.states.get(SCHEDULED).state == at(DAY2, 9, 0)
