@@ -10,5 +10,12 @@
         }
       }
     }
+  },
+  "entity": {
+    "sensor": {
+      "next_scheduled_feed": {
+        "name": "Prochaine distribution programmée"
+      }
+    }
   }
 }

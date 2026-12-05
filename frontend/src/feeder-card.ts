@@ -19,7 +19,7 @@ import {
 import { configForm, stubConfig } from "./editor";
 import styles from "./feeder-card.css";
 import { localize, type Key } from "./localize";
-import { compactDateTime, dayName, fillMeals, mealsOn, nextMeal, type Meal } from "./meals";
+import { compactDateTime, dayName, fillMeals, formatNextFeed, mealsOn, type Meal } from "./meals";
 import type { CardConfig, HassEntity, HomeAssistant } from "./types";
 
 class HGSmartFeederCard extends LitElement {
@@ -69,9 +69,19 @@ class HGSmartFeederCard extends LitElement {
       type: "config/entity_registry/get_entries",
       entity_ids: entityIds,
     });
-    // unique_id is "<cloud id>_<key>", and every feeder has a "feed" button
-    const feed = Object.values(entries).find((e) => e?.unique_id.endsWith("_feed"));
-    const prefix = feed ? feed.unique_id.slice(0, -"feed".length) : "";
+    // Either entity can identify the feeder if the other has been disabled.
+    const anchors = [["sensor", "next_scheduled_feed"], ["button", "feed"]] as const;
+    let prefix: string | undefined;
+    for (const [domain, key] of anchors) {
+      const match = Object.entries(entries).find(
+        ([id, entry]) => id.startsWith(`${domain}.`) && entry?.unique_id.endsWith(`_${key}`),
+      )?.[1];
+      if (match) {
+        prefix = match.unique_id.slice(0, -key.length);
+        break;
+      }
+    }
+    if (!prefix) return;
     const keys: Record<string, string> = {};
     for (const [entityId, entry] of Object.entries(entries)) {
       if (entry?.unique_id.startsWith(prefix)) keys[entry.unique_id.slice(prefix.length)] = entityId;
@@ -225,7 +235,7 @@ class HGSmartFeederCard extends LitElement {
 
   private _feed() {
     const portions = this._state("manual_feed_portions");
-    if (!portions) return nothing;
+    if (!portions || !this._state("feed")) return nothing;
     const value = Number(portions.state);
     const { min = 1, max = 9 } = portions.attributes;
     const set = (v: number) => this._call("number", "set_value", "manual_feed_portions", { value: v });
@@ -281,7 +291,7 @@ class HGSmartFeederCard extends LitElement {
     const slots = this._slots();
     if (!slots.length) return nothing;
     const active = this._activeMeals();
-    const next = nextMeal(active, this.hass.language);
+    const next = this._nextFeed();
     const toggle = () => (this._scheduleOpen = !this._scheduleOpen);
     return html`<div class="row schedule">
         <button class="name" @click=${toggle}>
@@ -294,6 +304,10 @@ class HGSmartFeederCard extends LitElement {
         </button>
       </div>
       ${this._scheduleOpen ? this._meals(slots) : nothing}`;
+  }
+
+  private _nextFeed(sensor = this._state("next_scheduled_feed")) {
+    return sensor ? formatNextFeed(sensor.state, this.hass.language, this.hass.config.time_zone) : undefined;
   }
 
   private _meals(slots: string[]) {
@@ -391,7 +405,8 @@ class HGSmartFeederCard extends LitElement {
     const fills = fillMeals(meals, done);
     const grams = this._state("today_food_dispensed");
     const perPortion = Number(this._state("grams_per_portion")?.state);
-    const next = nextMeal(active, this.hass.language);
+    const nextSensor = this._state("next_scheduled_feed");
+    const next = this._nextFeed(nextSensor);
     return html`<h3>${this._t("daily_progress")}</h3>
       <div class="progress">
         <div class="segments" style="grid-template-columns: ${meals.map((m) => `${m.portions}fr`).join(" ") || "1fr"}">
@@ -419,10 +434,16 @@ class HGSmartFeederCard extends LitElement {
                 <span class="kpi-label">${this._t("kpi_grams")}</span>
               </button>`
             : nothing}
-          <button class="kpi" @click=${() => (this._scheduleOpen = true)}>
-            <span class="kpi-value">${next?.time ?? "–"}</span>
-            <span class="kpi-label">${next ? this._t("next_meal", { when: next.when }) : this._t("no_meals")}</span>
-          </button>
+          ${nextSensor
+            ? html`<button class="kpi" @click=${() => (this._scheduleOpen = true)}>
+                <span class="kpi-value">${next?.time ?? "–"}</span>
+                <span class="kpi-label">${next
+                  ? this._t("next_meal", { when: next.when })
+                  : nextSensor.state === "unknown"
+                    ? this._t("no_meals")
+                    : this.hass.formatEntityState(nextSensor)}</span>
+              </button>`
+            : nothing}
         </div>
       </div>`;
   }

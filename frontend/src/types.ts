@@ -9,6 +9,7 @@ export interface HassEntity {
 export interface HomeAssistant {
   states: Record<string, HassEntity>;
   language: string;
+  config: { time_zone: string };
   entities: Record<string, { entity_id: string; device_id?: string; platform?: string }>;
   devices: Record<string, { name: string | null; name_by_user: string | null }>;
   callService(domain: string, service: string, data: Record<string, unknown>): Promise<unknown>;

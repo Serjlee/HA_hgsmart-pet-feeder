@@ -3,8 +3,9 @@
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import State
-from pytest_homeassistant.common import mock_restore_cache_with_extra_data
+from pytest_homeassistant.common import async_fire_time_changed, mock_restore_cache_with_extra_data
 
 from custom_components.hgsmart.helpers import build_plan_value
 
@@ -14,6 +15,7 @@ DAY1 = datetime(2026, 11, 23, 13, tzinfo=timezone.utc)  # a Monday
 DAY2 = DAY1 + timedelta(days=1)
 SCHEDULED = "sensor.feeder_last_scheduled_feed"
 MANUAL = "sensor.feeder_last_manual_feed"
+NEXT = "sensor.feeder_next_scheduled_feed"
 EVERY_DAY = "_1111111"
 MONDAY_ONLY = "_1000000"
 
@@ -119,3 +121,47 @@ async def test_s25d_scheduled_frame_has_no_slot(hass, cloud, freezer, setup_inte
     freezer.move_to(DAY2)
     await poll(hass, coordinator)
     assert hass.states.get(SCHEDULED).state == at(DAY2, 9, 0)
+
+
+async def test_next_daily_feed_advances_at_the_scheduled_time(hass, cloud, freezer, setup_integration):
+    freezer.move_to(DAY1)
+    cloud.devices[FEEDER]["type"] = "S30D"
+    cloud.attributes[FEEDER] = {
+        "plan0": build_plan_value(18, 30, 2, 0),
+        "plan1": build_plan_value(13, 2, 1, 1),
+        "plan2": build_plan_value(13, 1, 1, 2, enabled=False),
+    }
+    await setup_integration()
+    assert hass.states.get(NEXT).state == at(DAY1, 13, 2)
+    cloud.api.get_device_attributes.reset_mock()
+
+    when = DAY1.replace(minute=2)
+    freezer.move_to(when)
+    async_fire_time_changed(hass, when)
+    await hass.async_block_till_done()
+
+    assert hass.states.get(NEXT).state == at(DAY1, 18, 30)
+    cloud.api.get_device_attributes.assert_not_awaited()
+
+
+async def test_next_weekly_feed_uses_the_utc_weekday_and_updates_after_edit(hass, cloud, freezer, setup_integration):
+    freezer.move_to(DAY1.replace(hour=23))
+    await hass.config.async_set_time_zone("Europe/Paris")
+    cloud.attributes[FEEDER] = {
+        "plan0": build_plan_value(23, 30, 1, 0, suffix=MONDAY_ONLY),
+        "plan1": build_plan_value(23, 15, 1, 1, suffix="_0000000"),
+    }
+    coordinator = await setup_integration()
+    # Monday 23:30 UTC is Tuesday 00:30 in Home Assistant's time zone.
+    assert hass.states.get(NEXT).state == at(DAY1, 23, 30)
+
+    await coordinator.async_set_schedule_days(FEEDER, 0, ["wed"])
+    assert hass.states.get(NEXT).state == at(DAY2, 23, 30)
+
+    await coordinator.async_update_schedule(FEEDER, 0, lambda _: {"enabled": False})
+    assert hass.states.get(NEXT).state == STATE_UNKNOWN
+
+    cloud.api.get_device_attributes.side_effect = None
+    cloud.api.get_device_attributes.return_value = None
+    await poll(hass, coordinator)
+    assert hass.states.get(NEXT).state == STATE_UNAVAILABLE

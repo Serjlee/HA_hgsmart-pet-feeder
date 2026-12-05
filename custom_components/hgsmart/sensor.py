@@ -1,5 +1,6 @@
 """Sensor platform for HGSmart Pet Feeder."""
-from datetime import datetime
+from collections.abc import Callable
+from datetime import datetime, timedelta
 import logging
 from typing import Any
 
@@ -9,9 +10,10 @@ from homeassistant.components.sensor import (
     SensorEntity,
     SensorStateClass,
 )
-from homeassistant.const import PERCENTAGE, UnitOfMass, UnitOfTime
-from homeassistant.core import HomeAssistant
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP, PERCENTAGE, UnitOfMass, UnitOfTime
+from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.event import async_track_point_in_utc_time
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
@@ -45,6 +47,7 @@ async def async_setup_entry(
     entities = []
     for device_id, device_data in coordinator.data.items():
         device_info = device_data["device_info"]
+        entities.append(HGSmartNextScheduledFeedSensor(coordinator, device_id, device_info))
         
         # SF feeders have no food level: "remaining" is the S-series refill
         # estimate, which their app doesn't offer, so it would always read 0
@@ -140,6 +143,92 @@ class HGSmartSensorBase(CoordinatorEntity, SensorEntity):
             self.coordinator.last_update_success
             and self.device_id in self.coordinator.data
         )
+
+
+class HGSmartNextScheduledFeedSensor(HGSmartSensorBase):
+    """Timestamp of the next distribution programmed on the feeder."""
+
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+    _attr_has_entity_name = True
+    _attr_icon = "mdi:calendar-clock"
+    _attr_translation_key = "next_scheduled_feed"
+    _attr_native_value: datetime | None = None
+    _cancel_timer: Callable[[], None] | None = None
+
+    def __init__(
+        self,
+        coordinator: HGSmartDataUpdateCoordinator,
+        device_id: str,
+        device_info: dict[str, Any],
+    ) -> None:
+        """Initialize the sensor."""
+        super().__init__(coordinator, device_id, device_info)
+        self._attr_unique_id = f"{device_id}_next_scheduled_feed"
+
+    @property
+    def available(self) -> bool:
+        """Distinguish a missing schedule snapshot from an empty one."""
+        return super().available and self.coordinator.data[self.device_id][
+            "schedule_attributes_available"
+        ]
+
+    async def async_added_to_hass(self) -> None:
+        """Calculate the first occurrence and clean up its timer on unload."""
+        await super().async_added_to_hass()
+        self.async_on_remove(self._cancel_next_update)
+        self.async_on_remove(
+            self.hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, self._cancel_next_update)
+        )
+        self._update_next_feed(dt_util.utcnow())
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        self._update_next_feed(dt_util.utcnow())
+        super()._handle_coordinator_update()
+
+    @callback
+    def _cancel_next_update(self, _event: Event | None = None) -> None:
+        if self._cancel_timer is not None:
+            self._cancel_timer()
+            self._cancel_timer = None
+
+    @callback
+    def _handle_scheduled_feed(self, when: datetime) -> None:
+        self._cancel_timer = None
+        self._update_next_feed(max(when, dt_util.utcnow()))
+        self.async_write_ha_state()
+
+    @callback
+    def _update_next_feed(self, now: datetime) -> None:
+        self._cancel_next_update()
+        self._attr_native_value = None
+        if not self.available:
+            return
+
+        # Both the programmed time and the SF35 weekday mask use UTC.
+        for schedule in self.coordinator.data[self.device_id]["schedules"].values():
+            if not schedule["enabled"] or schedule["portions"] <= 0:
+                continue
+            when = now.replace(
+                hour=schedule["hour"], minute=schedule["minute"], second=0, microsecond=0
+            )
+            if when <= now:
+                when += timedelta(days=1)
+            suffix = schedule["suffix"]
+            if has_weekday_mask(suffix):
+                for days in range(7):
+                    if suffix[1 + (when.weekday() + days) % 7] == "1":
+                        when += timedelta(days=days)
+                        break
+                else:
+                    continue
+            if self._attr_native_value is None or when < self._attr_native_value:
+                self._attr_native_value = when
+
+        if self._attr_native_value is not None and not self.hass.is_stopping:
+            self._cancel_timer = async_track_point_in_utc_time(
+                self.hass, self._handle_scheduled_feed, self._attr_native_value
+            )
 
 
 class HGSmartFoodRemainingSensor(HGSmartSensorBase):

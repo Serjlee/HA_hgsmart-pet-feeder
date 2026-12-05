@@ -48,6 +48,13 @@
       }
     }
   },
+  "entity": {
+    "sensor": {
+      "next_scheduled_feed": {
+        "name": "Prossima erogazione programmata"
+      }
+    }
+  },
   "services": {
     "feed": {
       "name": "Dai da mangiare",
